@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-11-30
+
+### Fixed
+
+- **Luna said the documents didn't have an answer without searching them.** With only the sample HR policy loaded, "where are the headquarters" got "The documents do not contain information about the headquarters" from `qwen3:4b-instruct-2507`, in one model call and with no search, though the policy's company snapshot names Monterrey. The prompt's list of what the documents cover now includes company facts, and any question that isn't about stock, sales or purchases searches the documents first. If the model still says the documents lack something before searching them, the loop asks it once to search; the dropped reply stays in the trace ([decision 0044](docs/decisions/0044-search-before-saying-not-found.md)).
+- The app reports its own version again: the API docs, `/metrics` and backup metadata said 2.0.0 in v2.1.0.
+
 ## [2.1.0] - 2026-11-27
 
 Phase 9 of [PLAN_HYBRID.md](PLAN_HYBRID.md): the portfolio's showcase standard.
