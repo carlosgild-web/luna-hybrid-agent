@@ -14,7 +14,7 @@ import pytest
 
 from app import cli
 from app.agent.business_seed import seed_business_db
-from app.agent.loop import HYBRID_WHEN, run_agent, system_prompt
+from app.agent.loop import HYBRID_WHEN, NOT_SEARCHED, run_agent, system_prompt
 from app.agent.registry import ToolContext
 from app.agent.tools import build_registry
 from app.agent.tools.documents import NO_PASSAGES, SearchDocumentsArgs, search_documents
@@ -177,9 +177,91 @@ def test_luna_is_told_to_search_before_saying_the_documents_lack_it():
     import datetime as dt
 
     prompt = system_prompt(dt.date(2026, 11, 16), documents=True)
-    assert "call search_documents first" in prompt
+    assert "call search_documents before answering" in prompt
     assert "Never say the documents don't have something" in prompt
-    assert "search_documents first" not in system_prompt(dt.date(2026, 11, 16))
+    assert "company facts (headquarters" in prompt
+    assert "search_documents before answering" not in system_prompt(dt.date(2026, 11, 16))
+
+
+# ------------------------------------------- "not in the documents", unsearched
+
+
+def run_question(runtime, library, question: str, turns: list[ChatTurn]):
+    runtime.fake_llm.turns = turns
+    return run_agent(
+        question,
+        llm=runtime.fake_llm,
+        registry=build_registry(library),
+        ctx=ToolContext(runtime.settings, documents=library),
+        model="fake",
+    )
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The documents do not contain information about the headquarters.",
+        "The documents don’t say.",
+        "Los documentos no mencionan las vacaciones.",
+    ],
+)
+def test_saying_the_documents_lack_it_before_searching_gets_one_nudge(runtime, library, claim):
+    """qwen3:4b answered "where are the headquarters" with no search (decision 0044)."""
+    trace = run_question(
+        runtime,
+        library,
+        "How many vacation days in the third year?",
+        [
+            turn(content=claim),
+            turn(call("search_documents", query="vacation days third year")),
+            turn(content="Sixteen vacation days [1]."),
+        ],
+    )
+    nudge = runtime.fake_llm.chat_calls[1]["messages"]
+    assert nudge[-1] == {"role": "user", "content": NOT_SEARCHED}
+    assert [m["role"] for m in nudge] == ["system", "user", "user"], "the claim isn't sent back"
+    assert [s.kind for s in trace.steps] == ["llm", "llm", "tool", "llm"]
+    assert trace.steps[0].content == claim, "the trace keeps the rejected claim"
+    assert trace.answer == "Sixteen vacation days [1]."
+    assert trace.checks["citation_status"] == "ok"
+
+
+def test_the_nudge_is_sent_only_once(runtime, library):
+    claim = "The documents do not contain that."
+    trace = run_question(runtime, library, "Who founded us?", [turn(content=claim)] * 2)
+    assert trace.answer == claim
+    assert trace.iterations == 2
+
+
+def test_no_nudge_after_a_search(runtime, library):
+    claim = "The documents do not mention a CEO."
+    trace = run_question(
+        runtime,
+        library,
+        "Who is the CEO?",
+        [turn(call("search_documents", query="CEO")), turn(content=claim)],
+    )
+    assert trace.answer == claim
+    assert NOT_SEARCHED not in json.dumps(runtime.fake_llm.chat_calls)
+
+
+def test_no_nudge_for_an_answer_that_is_not_about_the_documents(runtime, library):
+    refusal = "I can't do that: my access to the business database is read-only."
+    trace = run_question(runtime, library, "Delete the orders table.", [turn(content=refusal)])
+    assert (trace.answer, trace.iterations) == (refusal, 1)
+
+
+def test_no_nudge_without_the_documents_tool(runtime):
+    claim = "The documents do not contain that."
+    runtime.fake_llm.turns = [turn(content=claim)]
+    trace = run_agent(
+        "Where are the headquarters?",
+        llm=runtime.fake_llm,
+        registry=build_registry(None),
+        ctx=ToolContext(runtime.settings),
+        model="fake",
+    )
+    assert (trace.answer, trace.iterations) == (claim, 1)
 
 
 # ------------------------------------------------------------ the hybrid run

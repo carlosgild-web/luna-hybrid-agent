@@ -31,6 +31,7 @@ from app.agent.registry import ToolContext, ToolRegistry, ToolResult
 from app.agent.trace import AgentTrace, LLMStep, Status, Step, ToolStep
 from app.core.config import Settings
 from app.llm.base import ChatTurn, LLMClient, ToolCall
+from app.retrieval.textnorm import normalize
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +61,10 @@ HYBRID_WHEN = """\
 Call the tool that has the facts: search_documents for what a document says, the database \
 tools for stock, sales and purchases. A question that compares the two needs both. You may \
 call several tools.
-- The documents cover HR policies (time off, benefits, holidays), workshop safety, \
-customer questions, shipping and returns, products and prices, supplier agreements and \
-meeting notes. For any question about these, call search_documents first. Never say the \
+- The documents cover company facts (headquarters, address, history, size), HR policies \
+(time off, benefits, holidays), workshop safety, customer questions, shipping and returns, \
+products and prices, supplier agreements and meeting notes. For any question that isn't \
+about stock, sales or purchases, call search_documents before answering. Never say the \
 documents don't have something before you have searched them.
 - Cite each fact from a document with its passage number, e.g. [2]. Facts from the database \
 get no number: say they come from the database (the sales records, the inventory).
@@ -87,6 +89,18 @@ FINAL_CALL = (
 # Ollama 0.40 sometimes drops a tool call its parser can't read and returns neither text
 # nor calls (seen with qwen2.5:3b). The same prompt fails again, so the retry adds this.
 EMPTY_REPLY = "Your last reply was empty. Call one of the tools, or answer the question in text."
+
+# A small model sometimes skips search_documents and says the documents don't have the
+# answer (seen with qwen3:4b on "where are the headquarters"). The prompt forbids it;
+# this nudge, sent once per run, enforces it (decision 0044).
+NOT_SEARCHED = (
+    "You haven't searched the documents yet. Call search_documents before saying "
+    "they don't have the answer."
+)
+_DOCUMENTS_WORD = re.compile(r"\bdocument")  # also matches "documento(s)"
+_NEGATION = re.compile(
+    r"\b(?:not|no|don't|doesn't|isn't|aren't|never|nothing|none|neither|sin|ningun\w*)\b"
+)
 
 NO_ANSWER = (
     "I couldn't put an answer together within the agent's limits. "
@@ -196,6 +210,7 @@ class _Run:
         self.last_call_failed: dict[str, bool] = {}  # per tool name
         self.stop: Status | None = None  # why tools are no longer offered
         self.retried_empty = False
+        self.nudged_search = False
 
     def execute(self, question: str, today: dt.date) -> None:
         self.messages = [
@@ -243,6 +258,11 @@ class _Run:
                 self.messages.append({"role": "user", "content": EMPTY_REPLY})
                 continue
 
+            if not final and not calls and self._claims_unsearched_documents(turn.content):
+                self.nudged_search = True  # once per run; the claim isn't sent back
+                self.messages.append({"role": "user", "content": NOT_SEARCHED})
+                continue
+
             if final or not calls:
                 # A final turn that still asks for tools has no answer to show.
                 answer = "" if calls else turn.content.strip()
@@ -259,6 +279,15 @@ class _Run:
             )
             for call in calls:
                 self._call_tool(iteration, call)
+
+    def _claims_unsearched_documents(self, content: str) -> bool:
+        """True when the model says the documents lack something it never searched for."""
+        if self.nudged_search or DOCUMENTS_TOOL not in self.registry.names:
+            return False
+        if any(isinstance(s, ToolStep) and s.name == DOCUMENTS_TOOL for s in self.trace.steps):
+            return False
+        text = normalize(content).replace("’", "'")
+        return bool(_DOCUMENTS_WORD.search(text) and _NEGATION.search(text))
 
     def _chat(self, final: bool) -> tuple[ChatTurn | None, int]:
         started = time.perf_counter()
