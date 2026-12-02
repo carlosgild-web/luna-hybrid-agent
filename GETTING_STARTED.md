@@ -150,7 +150,7 @@ It ends with `11 ingested, 0 skipped`. `python -m app.cli seed-business-db` rebu
 The dashboard has two cards for this ([decision 0046](docs/decisions/0046-dashboard-content-switch.md)):
 
 - **Demo documents.** Once your library has documents of your own, the first-run card becomes a smaller one: *Load the demo documents instead*. It asks first, then moves your documents to the trash (restore them from the Library within 30 days) and stops watching folders, so Luna answers from the demo company alone.
-- **Business database.** Luna's SQL tools read one SQLite database. The card shows which one: none yet, the demo company's, or yours. *Load the demo database* builds the demo one. *Upload my database (.db)* makes a SQLite file of yours Luna's: it's checked first, and Luna only ever reads it, with one SQL tool whose description lists your tables. Whenever a database of yours is replaced, it is kept as a `.bak` file in `data/business` and listed on the card.
+- **Business database.** Luna's SQL tools read one SQLite database. The card shows which one: none yet, the demo company's, or one set by `BUSINESS_DB_PATH`. *Load the demo database* builds the demo one. Uploading a database of your own from the dashboard is hidden for now; to use your own SQLite file, set `BUSINESS_DB_PATH` in `.env` and restart.
 
 Ask "how many rows does each table have?" and the trace shows the query Luna ran. To name your company in Luna's prompt, set `BUSINESS_NAME` and `BUSINESS_DESCRIPTION` in `.env`.
 

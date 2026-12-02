@@ -350,6 +350,9 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
 }
 
 const DB_ACCEPT = ".db,.sqlite,.sqlite3";
+/** Hidden for now: the dashboard offers only the demo database. The upload API and
+ *  BUSINESS_DB_PATH still work; set this to true to bring the upload button back. */
+const OWN_DB_UPLOAD = false;
 
 /**
  * The database Luna's SQL tools read (decision 0046): none yet, the demo
@@ -375,11 +378,12 @@ function BusinessDbCard() {
   let description: ReactNode;
   if (db.kind === "none") {
     title = "Luna has no business database yet";
-    description =
-      "Her SQL tools answer questions about stock, sales and other records from a SQLite database. Load the demo company's, or upload one of your own: she only ever reads it.";
+    description = OWN_DB_UPLOAD
+      ? "Her SQL tools answer questions about stock, sales and other records from a SQLite database. Load the demo company's, or upload one of your own: she only ever reads it."
+      : "Her SQL tools answer questions about stock, sales and purchases from the demo company's SQLite database, which she only ever reads.";
   } else if (db.kind === "demo") {
     title = "Business database: the demo company's";
-    description = `Hilda & Luna Beadworks' stock, sales and purchases (${db.tables} tables). Luna can also read a SQLite database of yours instead.`;
+    description = `Hilda & Luna Beadworks' stock, sales and purchases (${db.tables} tables).${OWN_DB_UPLOAD ? " Luna can also read a SQLite database of yours instead." : ""}`;
   } else {
     title = "Business database: your own";
     description = (
@@ -409,25 +413,29 @@ function BusinessDbCard() {
                 {loadDemo.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />} Load the demo database
               </Button>
             )}
-            <Button variant="outline" disabled={busy} onClick={pick}>
-              {upload.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
-              {db.kind === "own" ? "Replace with another file" : db.kind === "demo" ? "Use my own database" : "Upload my database (.db)"}
-            </Button>
-            <input
-              ref={picker}
-              type="file"
-              accept={DB_ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (file) upload.mutate(file);
-              }}
-            />
+            {OWN_DB_UPLOAD && (
+              <>
+                <Button variant="outline" disabled={busy} onClick={pick}>
+                  {upload.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
+                  {db.kind === "own" ? "Replace with another file" : db.kind === "demo" ? "Use my own database" : "Upload my database (.db)"}
+                </Button>
+                <input
+                  ref={picker}
+                  type="file"
+                  accept={DB_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) upload.mutate(file);
+                  }}
+                />
+              </>
+            )}
           </div>
         )}
       </CardHeader>
-      {(!db.managed || db.backups.length > 0 || loadDemo.error || upload.error) && (
+      {(!db.managed || (OWN_DB_UPLOAD && db.backups.length > 0) || loadDemo.error || upload.error) && (
         <CardContent className="space-y-2 text-sm">
           <ErrorNote error={loadDemo.error ?? upload.error} />
           {!db.managed && (
@@ -436,7 +444,7 @@ function BusinessDbCard() {
               Change it in <span className="font-mono">.env</span> and restart, or remove it to manage the database here.
             </p>
           )}
-          {db.managed && db.backups.length > 0 && (
+          {OWN_DB_UPLOAD && db.managed && db.backups.length > 0 && (
             <p className="text-muted-foreground">
               Kept earlier: {db.backups.map((b) => <span key={b} className="mr-2 font-mono">{b}</span>)}(in{" "}
               <span className="font-mono">data/business</span>; rename one back to <span className="font-mono">{fileName}</span>{" "}

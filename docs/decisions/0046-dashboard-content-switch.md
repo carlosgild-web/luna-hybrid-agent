@@ -47,3 +47,12 @@ first-run button loads the whole demo company as before. It never replaces a dat
 - Restoring a `.bak` takes a rename by hand; the card says how.
 - Business databases aren't part of backups (`db/backup.py`). That was already true for the
   demo database, which can be rebuilt. An uploaded database's original stays wherever it came from.
+
+## Update (2026-12-02): upload hidden
+
+The dashboard no longer shows *Upload my database* or the list of `.bak` files.
+`OWN_DB_UPLOAD = false` in `frontend/src/pages/Dashboard.tsx` hides them. With only
+`sql_select` and no evaluation (decision 0045), a database of your own works noticeably
+worse on a small local model than the demo does, so the dashboard offers only the demo.
+`POST /business-db/upload` and `BUSINESS_DB_PATH` are unchanged. Setting the flag to
+`true` brings the button back.
