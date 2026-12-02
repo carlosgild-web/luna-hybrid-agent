@@ -145,20 +145,16 @@ cd backend && .venv/Scripts/python -m app.cli seed-demo             # without Do
 It ends with `11 ingested, 0 skipped`. `python -m app.cli seed-business-db` rebuilds the business database on its own (in `DATA_DIR/business/hilda_luna.db`).
 </details>
 
-### Your own business database (optional)
+### Your own documents and database (optional)
 
-Luna's SQL tools read one SQLite file. Without the demo company it doesn't exist; the **Load the demo company** button or `python -m app.cli seed-business-db` creates it. To ask about your own data instead, point Luna to a SQLite file of yours and restart the app:
+The dashboard has two cards for this ([decision 0046](docs/decisions/0046-dashboard-content-switch.md)):
 
-```bash
-# backend/.env (without Docker), or the .env next to compose.yaml (Docker)
-BUSINESS_DB_PATH=C:/path/to/your.db        # Docker: a path inside the container, see below
-BUSINESS_NAME=Acme Bikes
-BUSINESS_DESCRIPTION=a bicycle shop with two stores
-```
+- **Demo documents.** Once your library has documents of your own, the first-run card becomes a smaller one: *Load the demo documents instead*. It asks first, then moves your documents to the trash (restore them from the Library within 30 days) and stops watching folders, so Luna answers from the demo company alone.
+- **Business database.** Luna's SQL tools read one SQLite database. The card shows which one: none yet, the demo company's, or yours. *Load the demo database* builds the demo one. *Upload my database (.db)* makes a SQLite file of yours Luna's: it's checked first, and Luna only ever reads it, with one SQL tool whose description lists your tables. Whenever a database of yours is replaced, it is kept as a `.bak` file in `data/business` and listed on the card.
 
-With Docker, copy the file into the data volume first: `docker compose cp your.db app:/data/business/your.db`, then set `BUSINESS_DB_PATH=/data/business/your.db`.
+Ask "how many rows does each table have?" and the trace shows the query Luna ran. To name your company in Luna's prompt, set `BUSINESS_NAME` and `BUSINESS_DESCRIPTION` in `.env`.
 
-Luna opens the file read-only. She gets one SQL tool, `sql_select`, whose description lists your tables, so name things the way your columns do. The demo's inventory, sales and FX tools are left out. Ask "how many rows does each table have?" and the trace shows the query she ran. `seed-business-db` won't overwrite your file (unless you pass `--force`). Unset `BUSINESS_DB_PATH` to go back to the demo ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
+An operator can also fix the database with `BUSINESS_DB_PATH=C:/path/to/your.db` in `.env` (with Docker, a path inside the container, e.g. `/data/business/your.db` after `docker compose cp your.db app:/data/business/`). The card then only shows it ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
 
 ## 5. Take the tour
 

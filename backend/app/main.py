@@ -18,6 +18,7 @@ from app.api.routes import (
     auth as auth_routes,
 )
 from app.api.routes import (
+    business_db,
     chat,
     collections,
     demo,
@@ -50,6 +51,7 @@ from app.ingest import intake
 from app.ingest.uploads import EmptyUploadError, UnsupportedUploadError, UploadTooLargeError
 from app.ingest.watcher import FolderWatcher
 from app.jobs.worker import JobWorker
+from app.versioning.business_db import InvalidBusinessDbError
 from app.versioning.glossary import InvalidGlossaryError
 from app.versioning.profiles import InvalidProfileError
 from app.versioning.service import ConflictError, NotFoundError
@@ -64,6 +66,7 @@ _ERROR_STATUS = {
     InvalidEvalError: 422,
     InvalidGlossaryError: 422,
     InvalidWatchedFolderError: 422,
+    InvalidBusinessDbError: 422,
     UploadTooLargeError: 413,
     EmptyUploadError: 422,
     UnsupportedUploadError: 415,
@@ -170,6 +173,7 @@ def create_app(runtime: Runtime | None = None, *, start_worker: bool = True) -> 
         ops,
         support,
         demo,
+        business_db,
         eval_routes,
         glossary_routes,
         watched,

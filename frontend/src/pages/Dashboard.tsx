@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Building2, CheckCircle2, Download, ExternalLink, FolderOpen, Globe, Loader2, MessageSquare, Sparkles, Upload, Wrench, XCircle } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
+import { Building2, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, Loader2, MessageSquare, RefreshCw, Sparkles, Upload, Wrench, XCircle } from "lucide-react";
 import { API_BASE } from "@/api/client";
 import { Link } from "react-router-dom";
 import { GlossaryNotice } from "@/components/GlossaryNotice";
@@ -8,9 +8,11 @@ import type { ComponentHealth } from "@/api/types";
 import { ErrorNote, JOB_LABEL, JobStatusBadge, PageHeader } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import {
   isActiveJob,
+  useBusinessDb,
   useCollections,
   useDemo,
   useDemoFiles,
@@ -18,10 +20,12 @@ import {
   useDocuments,
   useHealth,
   useJobs,
+  useLoadDemoBusinessDb,
   usePortalSessions,
   useProfiles,
   useSeedDemo,
   useSessions,
+  useUploadBusinessDb,
 } from "@/hooks/queries";
 import { formatBytes, formatDate } from "@/lib/utils";
 
@@ -83,6 +87,7 @@ export default function Dashboard() {
         <ErrorNote error={health.error} />
 
         <DemoCard onTroubleshoot={openTroubleshooter} />
+        <BusinessDbCard />
         <GlossaryNotice dismissible />
 
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -186,8 +191,10 @@ export default function Dashboard() {
 }
 
 /**
- * First run: offers to load the demo company while the library is empty, shows
- * its progress, and points to the site and the intranet when it's done.
+ * The demo company's documents (decision 0046). On an empty library it's the
+ * first-run offer. With documents of your own it stays as a smaller card, and
+ * loading the demo first moves yours to the trash, after a confirmation that
+ * says what moves. Hidden once the library holds the demo alone.
  */
 function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
   const demo = useDemo();
@@ -195,6 +202,8 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
   // Keep the card up after loading, until the page is left, to show the links.
   const [startedHere, setStartedHere] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const businessDb = useBusinessDb();
   const status = demo.data;
   if (!status?.available) return null;
 
@@ -202,13 +211,79 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
   const active = job !== null && isActiveJob(job);
   const failed = startedHere && job?.status === "failed";
   const done = startedHere && job?.status === "completed";
-  if (status.documents > 0 && !active && !failed && !done) return null;
+  const own = status.own_documents;
+  const idle = !active && !failed && !done;
+  if (status.documents > 0 && own === 0 && idle) return null;
+  const replacing = own > 0 && idle;
 
-  const start = () => {
+  const start = (replaceDocuments: boolean) => {
     setStartedHere(true);
-    seed.mutate();
+    seed.mutate(replaceDocuments);
   };
-  const result = job?.result as { ingested?: number; skipped?: number; business_db_created?: boolean } | null;
+  const result = job?.result as {
+    ingested?: number;
+    restored?: number;
+    skipped?: number;
+    business_db_created?: boolean;
+  } | null;
+
+  if (replacing) {
+    return (
+      <Card>
+        <CardHeader className="flex-row items-start gap-3">
+          <Sparkles className="mt-0.5 size-5 shrink-0 text-primary" />
+          <div className="flex-1 space-y-1">
+            <CardTitle className="text-base">Demo documents</CardTitle>
+            <CardDescription>
+              Your library has {plural(own, "document")} of your own. To try Luna on the fictional Hilda &amp; Luna
+              Beadworks instead, load its 11 documents in their place.
+            </CardDescription>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setShowFiles((v) => !v)} aria-expanded={showFiles}>
+              <FolderOpen /> {showFiles ? "Hide" : "See them"}
+            </Button>
+            <Button onClick={() => setConfirming(true)} disabled={seed.isPending}>
+              <RefreshCw /> Load the demo documents instead
+            </Button>
+          </div>
+        </CardHeader>
+        {(showFiles || seed.error) && (
+          <CardContent className="space-y-3">
+            <ErrorNote error={seed.error} />
+            {showFiles && <DemoFiles loaded={false} />}
+          </CardContent>
+        )}
+        <ConfirmDialog
+          open={confirming}
+          onClose={() => setConfirming(false)}
+          title="Load the demo documents instead?"
+          confirmLabel="Move mine to the trash and load the demo"
+          onConfirm={() => start(true)}
+        >
+          <p>Luna will answer from the demo company's documents only.</p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li>
+              Your {plural(own, "document")} {own === 1 ? "moves" : "move"} to the <strong>trash</strong>. You can
+              restore {own === 1 ? "it" : "them"} from the Library for 30 days.
+            </li>
+            {status.watched_folders > 0 && (
+              <li>
+                {plural(status.watched_folders, "watched folder")} {status.watched_folders === 1 ? "stops" : "stop"}{" "}
+                being watched, so new files don't mix back in. The files in {status.watched_folders === 1 ? "it" : "them"}{" "}
+                aren't touched.
+              </li>
+            )}
+            <li>
+              {businessDb.data?.kind === "none"
+                ? "Luna has no business database yet, so the demo company's is added too."
+                : "Luna's business database stays as it is: it has its own card below."}
+            </li>
+          </ul>
+        </ConfirmDialog>
+      </Card>
+    );
+  }
 
   return (
     <Card className="border-primary/40 bg-primary/5">
@@ -218,7 +293,7 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
           <CardTitle>{done ? "The demo company is loaded" : "New here? Load the demo company"}</CardTitle>
           <CardDescription>
             {done
-              ? `${result?.ingested ?? 0} documents indexed${result?.skipped ? `, ${result.skipped} already there` : ""}${result?.business_db_created ? ", and the business data (stock, sales, purchases) is ready" : ""}. Open the company's website, sign in as an employee and ask Luna.`
+              ? `${result?.ingested ?? 0} documents indexed${result?.restored ? `, ${result.restored} brought back from the trash` : ""}${result?.skipped ? `, ${result.skipped} already there` : ""}${result?.business_db_created ? ", and the business data (stock, sales, purchases) is ready" : ""}. Open the company's website, sign in as an employee and ask Luna.`
               : "Hilda & Luna Beadworks is a fictional bead maker with 11 documents (a handbook, safety training, a catalog, prices, an FAQ and more) and a business database of stock, sales and purchases. Look through the documents first if you like; loading them takes a few minutes on a laptop."}
           </CardDescription>
         </div>
@@ -254,7 +329,7 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
               </Button>
             </>
           ) : (
-            <Button onClick={start} disabled={active || seed.isPending}>
+            <Button onClick={() => start(false)} disabled={active || seed.isPending}>
               {active || seed.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />}
               {failed ? "Try again" : "Load the demo company"}
             </Button>
@@ -273,6 +348,163 @@ function DemoCard({ onTroubleshoot }: { onTroubleshoot: () => void }) {
     </Card>
   );
 }
+
+const DB_ACCEPT = ".db,.sqlite,.sqlite3";
+
+/**
+ * The database Luna's SQL tools read (decision 0046): none yet, the demo
+ * company's, or a SQLite file of yours. Switching never loses a database of
+ * yours: it's kept next to the new one as a .bak file.
+ */
+function BusinessDbCard() {
+  // Loading the demo documents also adds the demo database when there is none.
+  const demoJob = useDemo().data?.job;
+  const status = useBusinessDb(demoJob != null && isActiveJob(demoJob));
+  const loadDemo = useLoadDemoBusinessDb();
+  const upload = useUploadBusinessDb();
+  const picker = useRef<HTMLInputElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const db = status.data;
+  if (!db) return <ErrorNote error={status.error} />;
+
+  const busy = loadDemo.isPending || upload.isPending;
+  const pick = () => picker.current?.click();
+  const fileName = db.path.split(/[\\/]/).pop() ?? db.path;
+
+  let title: string;
+  let description: ReactNode;
+  if (db.kind === "none") {
+    title = "Luna has no business database yet";
+    description =
+      "Her SQL tools answer questions about stock, sales and other records from a SQLite database. Load the demo company's, or upload one of your own: she only ever reads it.";
+  } else if (db.kind === "demo") {
+    title = "Business database: the demo company's";
+    description = `Hilda & Luna Beadworks' stock, sales and purchases (${db.tables} tables). Luna can also read a SQLite database of yours instead.`;
+  } else {
+    title = "Business database: your own";
+    description = (
+      <>
+        <span className="font-mono">{db.source_name ?? fileName}</span>, {plural(db.tables, "table")}, {formatBytes(db.size)}
+        {db.modified && `, added ${formatDate(db.modified)}`}. Luna reads it with one SQL tool and can't change it.
+      </>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start gap-3">
+        <Database className="mt-0.5 size-5 shrink-0 text-primary" />
+        <div className="flex-1 space-y-1">
+          <CardTitle className="text-base">{title}</CardTitle>
+          <CardDescription>{description}</CardDescription>
+        </div>
+        {db.managed && (
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {db.kind !== "demo" && (
+              <Button
+                variant={db.kind === "none" ? "default" : "outline"}
+                disabled={busy}
+                onClick={() => (db.kind === "own" ? setConfirming(true) : loadDemo.mutate())}
+              >
+                {loadDemo.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />} Load the demo database
+              </Button>
+            )}
+            <Button variant="outline" disabled={busy} onClick={pick}>
+              {upload.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
+              {db.kind === "own" ? "Replace with another file" : db.kind === "demo" ? "Use my own database" : "Upload my database (.db)"}
+            </Button>
+            <input
+              ref={picker}
+              type="file"
+              accept={DB_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) upload.mutate(file);
+              }}
+            />
+          </div>
+        )}
+      </CardHeader>
+      {(!db.managed || db.backups.length > 0 || loadDemo.error || upload.error) && (
+        <CardContent className="space-y-2 text-sm">
+          <ErrorNote error={loadDemo.error ?? upload.error} />
+          {!db.managed && (
+            <p className="text-muted-foreground">
+              Set by <span className="font-mono">BUSINESS_DB_PATH</span> to <span className="font-mono">{db.path}</span>.
+              Change it in <span className="font-mono">.env</span> and restart, or remove it to manage the database here.
+            </p>
+          )}
+          {db.managed && db.backups.length > 0 && (
+            <p className="text-muted-foreground">
+              Kept earlier: {db.backups.map((b) => <span key={b} className="mr-2 font-mono">{b}</span>)}(in{" "}
+              <span className="font-mono">data/business</span>; rename one back to <span className="font-mono">{fileName}</span>{" "}
+              to use it again).
+            </p>
+          )}
+        </CardContent>
+      )}
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        title="Load the demo database instead?"
+        confirmLabel="Keep mine as a backup and load the demo"
+        onConfirm={() => loadDemo.mutate()}
+      >
+        <p>Luna's SQL tools will read the demo company's stock, sales and purchases.</p>
+        <p>
+          Your database isn't deleted: it's renamed to a <span className="font-mono">.bak</span> file in{" "}
+          <span className="font-mono">data/business</span>, and listed on this card.
+        </p>
+      </ConfirmDialog>
+    </Card>
+  );
+}
+
+function ConfirmDialog({
+  open,
+  onClose,
+  title,
+  confirmLabel,
+  onConfirm,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      className="max-w-lg"
+      title={title}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">{children}</div>
+    </Dialog>
+  );
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** The demo company's original documents, grouped by the shelf each loads into. */
 function DemoFiles({ loaded }: { loaded: boolean }) {

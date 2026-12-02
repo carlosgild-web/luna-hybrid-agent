@@ -7,9 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 ### Added
 
 - **A business database of your own.** `BUSINESS_DB_PATH` can name any SQLite file. When it doesn't have the demo company's tables, Luna gets only `sql_select`. Its description lists the file's tables (their CREATE statements and the values of short text columns), and `BUSINESS_NAME` / `BUSINESS_DESCRIPTION` replace the demo company in her prompt. The file is opened read-only like the demo one, and `fx_rate` is not offered with it ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
+- **The dashboard switches between your content and the demo.** With documents of your own, a card offers to load the demo documents instead: after a confirmation, yours move to the trash (restorable for 30 days) and watched folders stop being watched. A second card manages Luna's business database: none yet, the demo one, or a SQLite file you upload. A database of yours is kept as a `.bak` file whenever another one replaces it. With `BUSINESS_DB_PATH` set, the card only shows the file ([decision 0046](docs/decisions/0046-dashboard-content-switch.md)).
 
 ### Fixed
 
+- Loading the demo again brings back demo documents that were in the trash; they used to be skipped as duplicates and stay there.
 - `seed-business-db` no longer replaces a database that isn't the demo one unless `--force` is given. The fake agent eval no longer seeds into a `BUSINESS_DB_PATH` set in the environment.
 - An empty `BUSINESS_DB_PATH=` or `STATIC_DIR=` means the default again; it used to mean the current folder.
 

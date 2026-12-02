@@ -17,6 +17,7 @@ import type {
   InspectOut,
   Job,
   DemoStatus,
+  BusinessDb,
   EvalCase,
   EvalCaseIn,
   EvalCompare,
@@ -180,7 +181,15 @@ export const api = {
   createBackup: () => request<JobQueued>("/backups", json("POST")),
   deleteBackup: (name: string) => request<void>(`/backups/${name}`, { method: "DELETE" }),
   demoFiles: () => request<DemoFile[]>("/demo/files"),
-  seedDemo: () => request<Job>("/demo/seed", json("POST")),
+  seedDemo: (replaceDocuments = false) =>
+    request<Job>("/demo/seed", json("POST", { replace_documents: replaceDocuments })),
+  businessDb: () => request<BusinessDb>("/business-db"),
+  loadDemoBusinessDb: () => request<BusinessDb>("/business-db/demo", json("POST")),
+  uploadBusinessDb: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<BusinessDb>("/business-db/upload", { method: "POST", body: form });
+  },
   retryJob: (id: number) => request<Job>(`/jobs/${id}/retry`, json("POST")),
   cancelJob: (id: number) => request<Job>(`/jobs/${id}/cancel`, json("POST")),
 

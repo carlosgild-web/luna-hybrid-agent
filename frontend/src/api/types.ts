@@ -335,6 +335,25 @@ export interface DemoStatus {
   job: Job | null;
   /** The demo was loaded before v0.9.0 added the glossary, so its words are missing. */
   glossary_missing: boolean;
+  /** Live documents that aren't the demo's: loading it with replace moves them to the trash. */
+  own_documents: number;
+  /** Watched folders that loading the demo with replace stops watching. */
+  watched_folders: number;
+}
+
+/** GET /business-db: the database Luna's SQL tools read (decision 0046). */
+export interface BusinessDb {
+  kind: "none" | "demo" | "own";
+  /** False when BUSINESS_DB_PATH names the file: the dashboard only shows it. */
+  managed: boolean;
+  path: string;
+  size: number;
+  modified: string | null;
+  tables: number;
+  /** Earlier databases of yours, kept next to it as .bak files, newest first. */
+  backups: string[];
+  /** The name an uploaded database had (it's stored under Luna's file name). */
+  source_name: string | null;
 }
 
 export interface Job {

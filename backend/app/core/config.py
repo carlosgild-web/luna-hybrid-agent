@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     # Used only when BUSINESS_DB_PATH holds other tables than the demo company's.
     business_name: str = ""
     business_description: str = ""
+    # Largest SQLite file the dashboard accepts as your business database (decision 0046).
+    business_db_max_mb: int = Field(500, gt=0)
     # Built frontend; empty = backend/static, then ../frontend/dist (none = API only)
     static_dir: Path | None = None
 

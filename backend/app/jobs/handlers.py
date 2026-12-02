@@ -128,9 +128,11 @@ def handle_seed_demo(
         progress=progress,
     )
     ingested = sum(item.status == "ingested" for item in results)
+    restored = sum(item.status == "restored" for item in results)
     return {
         "ingested": ingested,
-        "skipped": len(results) - ingested,
+        "restored": restored,
+        "skipped": len(results) - ingested - restored,
         "business_db_created": business_db_created,
     }
 

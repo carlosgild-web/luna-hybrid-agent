@@ -252,9 +252,32 @@ class DemoFileOut(BaseModel):
 class DemoStatusOut(BaseModel):
     available: bool  # the demo corpus ships with this install
     documents: int  # documents in the library, not counting the trash
+    # Of those, the ones that aren't the demo's: loading it with replace_documents
+    # moves them to the trash (decision 0046). Watched folders it would stop watching.
+    own_documents: int = 0
+    watched_folders: int = 0
     job: JobOut | None  # the latest demo load, if any
     # The demo was loaded before the glossary existed (v0.9.0): offer its words.
     glossary_missing: bool = False
+
+
+class DemoSeedIn(BaseModel):
+    # Move every document that isn't the demo's to the trash and stop watching
+    # folders first, so the library holds the demo company alone (decision 0046).
+    replace_documents: bool = False
+
+
+class BusinessDbOut(BaseModel):
+    """Luna's business database (decision 0046)."""
+
+    kind: Literal["none", "demo", "own"]
+    managed: bool  # False: BUSINESS_DB_PATH names it, and the dashboard changes nothing
+    path: str
+    size: int  # bytes
+    modified: dt.datetime | None
+    tables: int
+    backups: list[str]  # earlier databases of yours, kept next to it, newest first
+    source_name: str | None  # the name an uploaded database had
 
 
 # --- Retrieval and chat -------------------------------------------------------
