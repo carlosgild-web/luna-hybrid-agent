@@ -89,6 +89,7 @@ def test_replacing_trashes_your_documents_and_stops_watching_folders(
     client, demo_root, runtime, tmp_path
 ):
     upload_doc(client)
+    runtime.settings.watch_roots = str(tmp_path)  # CI's tmp is outside the home folder
     inbox = tmp_path / "inbox"
     inbox.mkdir()
     shelf = client.get("/api/collections").json()[0]["id"]
