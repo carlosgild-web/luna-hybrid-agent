@@ -180,7 +180,11 @@ def fake_runtime(data_dir: Path) -> Iterator[Runtime]:
     from app.retrieval.fake_store import FakeVectorStore
     from app.versioning.demo import seed_demo
 
-    settings = Settings(_env_file=None, data_dir=data_dir, allow_external_apis=False)
+    # business_db_path=None: the demo database inside `data_dir`, never a
+    # BUSINESS_DB_PATH from the environment, which seeding would replace.
+    settings = Settings(
+        _env_file=None, data_dir=data_dir, business_db_path=None, allow_external_apis=False
+    )
     settings.ensure_data_dirs()
     upgrade_to_head(settings.db_path)
     engine = make_engine(settings.db_path)

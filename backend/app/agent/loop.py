@@ -36,8 +36,7 @@ from app.retrieval.textnorm import normalize
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
-You are Luna, the assistant of Hilda & Luna Beadworks, a small company that designs and \
-sells beaded jewelry. You answer questions about the business with the tools you are given.{tools}
+{intro} You answer questions about the business with the tools you are given.{tools}
 
 Rules:
 - Every number in your answer (stock, units, money, dates, percentages) must come from a \
@@ -45,9 +44,15 @@ tool result in this conversation. Never use numbers from memory and never estima
 - {when}{extra}
 - If a tool returns an error, read it, fix the arguments and try once more.
 - If the tools don't have what the question asks, say so plainly instead of guessing.
-- Answer in the language of the question. Be brief and name products with their SKU.
+- Answer in the language of the question. Be brief{style}.
 
 Today is {today}."""
+
+DEMO_INTRO = (
+    "You are Luna, the assistant of Hilda & Luna Beadworks, a small company that designs "
+    "and sells beaded jewelry."
+)
+DEMO_STYLE = " and name products with their SKU"
 
 WHEN_DATABASE_ONLY = (
     "When the question needs business data, call a tool. You may call several tools."
@@ -69,6 +74,28 @@ documents don't have something before you have searched them.
 - Cite each fact from a document with its passage number, e.g. [2]. Facts from the database \
 get no number: say they come from the database (the sales records, the inventory).
 - If a document and the database disagree, say so and give both figures."""
+
+# A business database of your own (decision 0045): the same rules, without the demo
+# company's subjects.
+OWN_HYBRID_TOOLS = """ search_documents finds what the company's documents say; \
+sql_select reads the business database."""
+OWN_HYBRID_WHEN = """\
+Call the tool that has the facts: search_documents for what a document says, sql_select \
+for records and figures in the database. A question that compares the two needs both. You \
+may call several tools.
+- For a question the database can't answer, call search_documents before answering. Never \
+say the documents don't have something before you have searched them.
+- Cite each fact from a document with its passage number, e.g. [2]. Facts from the database \
+get no number: say they come from the database.
+- If a document and the database disagree, say so and give both figures."""
+
+
+def own_intro(name: str, description: str) -> str:
+    """Who Luna works for when the business database is your own."""
+    company = name.strip() or "the company"
+    about = f", {description.strip()}" if description.strip() else ""
+    return f"You are Luna, the assistant of {company}{about}."
+
 
 # Phase 5: added when fx_rate / make_chart are offered.
 FX_RULE = """
@@ -138,26 +165,47 @@ class AgentLimits:
 
 
 def system_prompt(
-    today: dt.date, *, documents: bool = False, fx: bool = False, charts: bool = False
+    today: dt.date,
+    *,
+    documents: bool = False,
+    fx: bool = False,
+    charts: bool = False,
+    own_intro: str | None = None,
 ) -> str:
     """Each flag says a tool is offered and adds its rules: `documents` the citation
-    rules, `fx` the stored-rate disclosure, `charts` when to draw one."""
+    rules, `fx` the stored-rate disclosure, `charts` when to draw one. `own_intro`
+    replaces the demo company with one whose database is your own (decision 0045)."""
+    own = own_intro is not None
+    if documents:
+        tools, when = (OWN_HYBRID_TOOLS, OWN_HYBRID_WHEN) if own else (HYBRID_TOOLS, HYBRID_WHEN)
+    else:
+        tools, when = "", WHEN_DATABASE_ONLY
     return SYSTEM_PROMPT.format(
+        intro=own_intro if own else DEMO_INTRO,
         today=today.isoformat(),
-        tools=HYBRID_TOOLS if documents else "",
-        when=HYBRID_WHEN if documents else WHEN_DATABASE_ONLY,
+        tools=tools,
+        when=when,
         extra=(FX_RULE if fx else "") + (CHART_RULE if charts else ""),
+        style="" if own else DEMO_STYLE,
     )
 
 
-def prompt_for(registry: ToolRegistry, today: dt.date) -> str:
-    """The system prompt for the tools `registry` offers."""
+def prompt_for(registry: ToolRegistry, today: dt.date, settings: Settings | None = None) -> str:
+    """The system prompt for the tools `registry` offers. `sql_select` without the
+    demo's typed tools means a business database of your own."""
     names = registry.names
+    intro = None
+    if "sql_select" in names and "check_inventory" not in names:
+        if settings is None:
+            intro = own_intro("", "")
+        else:
+            intro = own_intro(settings.business_name, settings.business_description)
     return system_prompt(
         today,
         documents=DOCUMENTS_TOOL in names,
         fx=FX_TOOL in names,
         charts=CHART_TOOL in names,
+        own_intro=intro,
     )
 
 
@@ -216,7 +264,7 @@ class _Run:
         self.messages = [
             {
                 "role": "system",
-                "content": prompt_for(self.registry, today),
+                "content": prompt_for(self.registry, today, self.ctx.settings),
             },
             {"role": "user", "content": question},
         ]

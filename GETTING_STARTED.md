@@ -145,6 +145,21 @@ cd backend && .venv/Scripts/python -m app.cli seed-demo             # without Do
 It ends with `11 ingested, 0 skipped`. `python -m app.cli seed-business-db` rebuilds the business database on its own (in `DATA_DIR/business/hilda_luna.db`).
 </details>
 
+### Your own business database (optional)
+
+Luna's SQL tools read one SQLite file. Without the demo company it doesn't exist; the **Load the demo company** button or `python -m app.cli seed-business-db` creates it. To ask about your own data instead, point Luna to a SQLite file of yours and restart the app:
+
+```bash
+# backend/.env (without Docker), or the .env next to compose.yaml (Docker)
+BUSINESS_DB_PATH=C:/path/to/your.db        # Docker: a path inside the container, see below
+BUSINESS_NAME=Acme Bikes
+BUSINESS_DESCRIPTION=a bicycle shop with two stores
+```
+
+With Docker, copy the file into the data volume first: `docker compose cp your.db app:/data/business/your.db`, then set `BUSINESS_DB_PATH=/data/business/your.db`.
+
+Luna opens the file read-only. She gets one SQL tool, `sql_select`, whose description lists your tables, so name things the way your columns do. The demo's inventory, sales and FX tools are left out. Ask "how many rows does each table have?" and the trace shows the query she ran. `seed-business-db` won't overwrite your file (unless you pass `--force`). Unset `BUSINESS_DB_PATH` to go back to the demo ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
+
 ## 5. Take the tour
 
 **① The company's website:** http://localhost:8000/site. The dark strip on top is the demo guide. It isn't part of the company's design; it shows reviewers the way.

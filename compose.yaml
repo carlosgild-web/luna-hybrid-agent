@@ -52,6 +52,11 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:-}
       # Luna's fx_rate tool may fetch live rates only when this is true (decision 0037).
       ALLOW_EXTERNAL_APIS: ${ALLOW_EXTERNAL_APIS:-false}
+      # A business database of your own (decision 0045): a path inside the container,
+      # e.g. /data/business/mine.db after `docker compose cp mine.db app:/data/business/`.
+      BUSINESS_DB_PATH: ${BUSINESS_DB_PATH:-}
+      BUSINESS_NAME: ${BUSINESS_NAME:-}
+      BUSINESS_DESCRIPTION: ${BUSINESS_DESCRIPTION:-}
     volumes:
       - app_data:/data
       # Watched folders (decision 0025): add /watch on the Watched folders page and

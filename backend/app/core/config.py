@@ -7,7 +7,7 @@ No hardcoded paths — everything persistent lives under `DATA_DIR`.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     # The demo company's business database, read-only for the agent (decision 0033).
     # Empty = DATA_DIR/business/hilda_luna.db; `python -m app.cli seed-business-db` creates it.
     business_db_path: Path | None = None
+    # A business database of your own (decision 0045): who Luna works for, in her prompt.
+    # Used only when BUSINESS_DB_PATH holds other tables than the demo company's.
+    business_name: str = ""
+    business_description: str = ""
     # Built frontend; empty = backend/static, then ../frontend/dist (none = API only)
     static_dir: Path | None = None
 
@@ -111,6 +115,12 @@ class Settings(BaseSettings):
     @property
     def files_dir(self) -> Path:
         return self.data_dir / "files"
+
+    @field_validator("business_db_path", "static_dir", mode="before")
+    @classmethod
+    def _empty_path_is_default(cls, value: object) -> object:
+        """`BUSINESS_DB_PATH=` (as in compose.yaml) means the default, not the current folder."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def chroma_dir(self) -> Path:
