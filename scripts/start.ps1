@@ -1,6 +1,7 @@
 # One-command start for Windows (decision 0013). Run it through start.cmd:
 #
-#   .\start.cmd             start (asks a few questions the first time)
+#   .\start.cmd             start (asks a few questions the first time; when the app
+#                           is already running, offers a clean restart)
 #   .\start.cmd stop        stop the app (your documents and models are kept)
 #   .\start.cmd status      show how it's running and whether it's healthy
 #   .\start.cmd backup      back up the data now (the console's Backups page too)
@@ -396,6 +397,10 @@ function Setup-RouteC([string[]]$Python) {
     Ok "Python packages ready"
 
     $dist = Join-Path $Root "frontend\dist"
+    if ((WebApp-Stale $dist) -and (Has "npm")) {
+        if (Ask "The web app's source changed since it was built. Rebuild it now?") { Build-WebApp }
+        else { Warn "Using the earlier build; the console won't show the latest changes." }
+    }
     if (-not (Test-Path (Join-Path $dist "index.html"))) {
         Get-WebApp $dist
     }
@@ -448,6 +453,126 @@ function Start-RouteC([string]$VenvPy, [hashtable]$s) {
         -WorkingDirectory (Join-Path $Root "backend") -WindowStyle Hidden -PassThru
     Set-Content -Path (Join-Path $DataDir "app.pid") -Value $proc.Id -Encoding ASCII
     Info "App started in the background (logs: $(Split-Path $DataDir -Leaf)\server.log)"
+}
+
+# --- Restarting clean (decision 0047) ---------------------------------------------
+
+# The process listening on a port, with its command line; $null when none (or unknown).
+function Port-Owner([int]$Port) {
+    try {
+        $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -First 1
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction Stop
+        return $proc
+    } catch { return $null }
+}
+
+# A Luna server (from this folder or another copy) runs `python -m uvicorn app.main:app`.
+function Is-LunaServer($Proc) {
+    return $Proc -and $Proc.CommandLine -match 'uvicorn\s+app\.main:app'
+}
+
+# Whether that server runs from this folder's backend.
+function Is-OursServer($Proc) {
+    if (-not (Is-LunaServer $Proc)) { return $false }
+    $mine = [regex]::Escape((Join-Path $Root "backend"))
+    return $Proc.CommandLine -match $mine -or $Proc.ExecutablePath -match $mine
+}
+
+# The folder another Luna copy runs from, from its python.exe path (...\backend\.venv\...).
+function Server-Folder($Proc) {
+    # The command line names the venv's python.exe; ExecutablePath is the base Python it runs.
+    foreach ($text in "$($Proc.CommandLine)", "$($Proc.ExecutablePath)") {
+        $i = $text.ToLower().IndexOf("\backend\.venv\")
+        if ($i -gt 0) { return $text.Substring(0, $i).TrimStart('"') }
+    }
+    return "$($Proc.CommandLine)"
+}
+
+# Stops a process and the processes that started it with the same command (the venv's
+# python launcher starts the real server), and whatever they started.
+function Stop-ServerTree($Proc) {
+    $top = $Proc
+    for ($i = 0; $i -lt 3; $i++) {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($top.ParentProcessId)" -ErrorAction SilentlyContinue
+        if (-not $parent -or $parent.Name -notin "python.exe", "cmd.exe") { break }
+        $top = $parent
+    }
+    & taskkill.exe /PID $top.ProcessId /T /F *> $null
+}
+
+function Wait-PortFree([int]$Port) {
+    for ($i = 0; $i -lt 20; $i++) { if (PortFree $Port) { return $true }; Start-Sleep -Milliseconds 500 }
+    return $false
+}
+
+# When the app running with Python (route C) was started: its pid file's process.
+function App-StartTime {
+    $pidFile = Join-Path $DataDir "app.pid"
+    if (-not (Test-Path $pidFile)) { return $null }
+    $p = Get-Process -Id (Get-Content $pidFile) -ErrorAction SilentlyContinue
+    if ($p) { return $p.StartTime }
+    return $null
+}
+
+function Newest-Change([string[]]$Paths, [datetime]$Since) {
+    foreach ($path in $Paths) {
+        $full = Join-Path $Root $path
+        if (-not (Test-Path $full)) { continue }
+        $item = Get-Item $full
+        $files = if ($item.PSIsContainer) { Get-ChildItem $full -Recurse -File -ErrorAction SilentlyContinue } else { @($item) }
+        foreach ($f in $files) { if ($f.LastWriteTime -gt $Since) { return $true } }
+    }
+    return $false
+}
+
+# What changed in this folder since $Since: the server code, the web app's source, the settings.
+function Changes-Since([datetime]$Since) {
+    $changed = @()
+    if (Newest-Change @("backend\app", "backend\migrations", "backend\requirements.txt") $Since) { $changed += "the server code" }
+    if (Newest-Change @("frontend\src", "frontend\index.html", "frontend\package.json") $Since) { $changed += "the web app" }
+    if (Newest-Change @(".env", "backend\.env") $Since) { $changed += "the settings (.env)" }
+    return $changed
+}
+
+# The web app needs a rebuild when its source is newer than the build. Only checked
+# where it was built here (node_modules exists): a downloaded build is left alone.
+function WebApp-Stale([string]$Dist) {
+    $index = Join-Path $Dist "index.html"
+    if (-not (Test-Path (Join-Path $Root "frontend\node_modules")) -or -not (Test-Path $index)) { return $false }
+    return Newest-Change @("frontend\src", "frontend\index.html", "frontend\package.json", "frontend\package-lock.json") (Get-Item $index).LastWriteTime
+}
+
+function Build-WebApp {
+    Push-Location (Join-Path $Root "frontend")
+    try {
+        $lock = Get-Item "package-lock.json" -ErrorAction SilentlyContinue
+        $installed = Get-Item "node_modules\.package-lock.json" -ErrorAction SilentlyContinue
+        if (-not $installed -or ($lock -and $lock.LastWriteTime -gt $installed.LastWriteTime)) {
+            Info "Installing the web app's packages (npm ci)..."
+            & npm ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { Fail "npm ci failed; see the messages above." }
+        }
+        Info "Building the web app (npm run build)..."
+        & npm run build
+        if ($LASTEXITCODE -ne 0) { Fail "The web app build failed; see the messages above." }
+    } finally { Pop-Location }
+    Ok "Web app rebuilt"
+}
+
+function Stop-HostOllama {
+    Get-Process -Name "ollama app", "ollama" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20; $i++) { if (-not (Ollama-Running)) { return }; Start-Sleep -Milliseconds 500 }
+}
+
+# Restarting the app: offers to restart Ollama too, which frees the memory its loaded
+# models hold. Not for route A, whose Ollama container restarts with the app.
+function Offer-OllamaRestart([string]$Route) {
+    if ($Route -eq "A" -or -not (Ollama-Running)) { return }
+    if (Ask "Restart Ollama too? (frees the memory its models hold; the first question loads them again)" $false) {
+        Info "Stopping Ollama..."
+        Stop-HostOllama
+        if (-not (Start-HostOllama)) { Fail "Ollama didn't start again. Start it from the Start menu, then run this again." }
+    }
 }
 
 # --- The app ---------------------------------------------------------------------
@@ -636,13 +761,33 @@ function Do-Start {
     $savedRoute = $s.START_ROUTE
     $port = if ($s.APP_PORT) { [int]$s.APP_PORT } else { 8000 }
 
-    # Already running? Just open it.
+    # Already running? Offer a clean restart, recommended when something changed since
+    # it started (decision 0047). Another copy of Luna on the port isn't "already running":
+    # step 4 offers to stop it.
     if ($savedRoute -and -not $CheckOnly -and -not $Reconfigure) {
         $h = HttpJson "http://127.0.0.1:$port/health"
-        if ($h -and $h.status) {
+        $owner = if ($savedRoute -eq "C") { Port-Owner $port } else { $null }
+        $ours = $savedRoute -ne "C" -or -not $owner -or (Is-OursServer $owner)
+        if ($h -and $h.status -and $ours) {
             Ok "The app is already running $(Describe-Route $savedRoute), at http://localhost:$port"
-            Start-Process "http://localhost:$port/site" | Out-Null
-            return
+            $started = if ($savedRoute -eq "C") { App-StartTime } else { $null }
+            $changes = if ($started) { @(Changes-Since $started) } else { @() }
+            if ($changes.Count -gt 0) {
+                Warn "Changed since it started ($($started.ToString('HH:mm'))): $($changes -join ', ')."
+                $restart = Ask "Restart it so it runs the latest version?" $true
+            } else {
+                $restart = Ask "Restart it for a clean start?" $false
+            }
+            if (-not $restart) {
+                Start-Process "http://localhost:$port/site" | Out-Null
+                return
+            }
+            Offer-OllamaRestart $savedRoute
+            Step "Stopping the running app"
+            Stop-Route $savedRoute
+            if (-not (Wait-PortFree $port)) { Warn "Port $port is still busy; a free one will be used." }
+        } elseif ($h -and $h.status) {
+            Warn "Another copy of Luna answers at http://localhost:$port ($(Server-Folder $owner)), not this folder's."
         }
     }
 
@@ -751,6 +896,18 @@ function Do-Start {
     $s.EMBEDDING_MODEL = $EmbeddingModel
     Info "Chat model: $($s.CHAT_MODEL); agent model: $($s.AGENT_MODEL); embedding model: $EmbeddingModel"
 
+    if (-not (PortFree $port)) {
+        $owner = Port-Owner $port
+        if (Is-LunaServer $owner) {
+            $where = Server-Folder $owner
+            if (Ask "Port $port is used by another copy of Luna ($where, PID $($owner.ProcessId)). Stop it, so this one starts clean on port $port?") {
+                Stop-ServerTree $owner
+                if (Wait-PortFree $port) { Ok "Stopped the other copy; port $port is free" }
+            }
+        } elseif ($owner) {
+            Info "Port $port is used by $($owner.Name) (PID $($owner.ProcessId))."
+        }
+    }
     if (-not (PortFree $port)) {
         $free = 8001..8010 | Where-Object { PortFree $_ } | Select-Object -First 1
         if (-not $free) { Fail "Ports 8000-8010 are all in use. Free one and run this again." }
