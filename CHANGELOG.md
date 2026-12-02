@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-02
+
 ### Added
 
 - **A business database of your own.** `BUSINESS_DB_PATH` can name any SQLite file. When it doesn't have the demo company's tables, Luna gets only `sql_select`. Its description lists the file's tables (their CREATE statements and the values of short text columns), and `BUSINESS_NAME` / `BUSINESS_DESCRIPTION` replace the demo company in her prompt. The file is opened read-only like the demo one, and `fx_rate` is not offered with it ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
