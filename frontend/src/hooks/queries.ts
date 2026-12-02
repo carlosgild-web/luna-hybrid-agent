@@ -262,9 +262,28 @@ export function useDemo() {
   });
 }
 
+/** Loads the demo documents; `true` first moves your own to the trash (decision 0046). */
 export function useSeedDemo() {
   const invalidate = useInvalidate();
-  return useMutation({ mutationFn: api.seedDemo, onSuccess: () => invalidate("demo", "jobs") });
+  return useMutation({
+    mutationFn: (replaceDocuments: boolean) => api.seedDemo(replaceDocuments),
+    onSuccess: () => invalidate("demo", "jobs", "documents", "watched-folders", "business-db"),
+  });
+}
+
+/** The database Luna's SQL tools read: none, the demo one or your own (decision 0046). */
+export function useBusinessDb(poll = false) {
+  return useQuery({ queryKey: ["business-db"], queryFn: api.businessDb, refetchInterval: poll ? 2_000 : false });
+}
+
+export function useLoadDemoBusinessDb() {
+  const invalidate = useInvalidate();
+  return useMutation({ mutationFn: api.loadDemoBusinessDb, onSuccess: () => invalidate("business-db") });
+}
+
+export function useUploadBusinessDb() {
+  const invalidate = useInvalidate();
+  return useMutation({ mutationFn: api.uploadBusinessDb, onSuccess: () => invalidate("business-db") });
 }
 
 /** The demo company's original documents; fetched when the list is opened. */

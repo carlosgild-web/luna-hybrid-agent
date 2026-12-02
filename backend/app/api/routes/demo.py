@@ -2,16 +2,16 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Request, status
 from sqlalchemy import func, select
 
 from app.api.deps import DbDep
 from app.api.originals import opens_in_browser, original_response
 from app.api.routes.jobs import _out as jobs_out
-from app.api.schemas import DemoFileOut, DemoStatusOut, JobOut
+from app.api.schemas import DemoFileOut, DemoSeedIn, DemoStatusOut, JobOut
 from app.db.models import Document, IngestJob
 from app.jobs import queue
-from app.versioning import demo, service
+from app.versioning import demo, service, watched
 
 router = APIRouter(tags=["demo"])
 
@@ -38,20 +38,31 @@ def demo_status(db: DbDep):
         documents=documents,
         job=jobs_out(db, [job])[0] if job else None,
         glossary_missing=demo.demo_glossary_missing(db),
+        own_documents=len(demo.own_documents(db)),
+        watched_folders=len(watched.list_folders(db)),
     )
 
 
 @router.post("/demo/seed", status_code=status.HTTP_202_ACCEPTED, response_model=JobOut)
-def seed_demo(db: DbDep):
+def seed_demo(db: DbDep, request: Request, body: DemoSeedIn | None = None):
     """Queues loading the demo company. Files already stored are skipped, so
-    running it again is harmless; a second request while one runs is a 409."""
+    running it again is harmless; a second request while one runs is a 409.
+    With `replace_documents`, every document that isn't the demo's first moves to
+    the trash and watched folders stop being watched (decision 0046)."""
     if not demo.demo_available():
         raise service.NotFoundError("the demo documents aren't part of this install")
     job = _latest_seed_job(db)
     if job is not None and job.status in {"pending", "running"}:
         raise service.ConflictError("the demo company is already loading")
+    detail = "load the demo company"
+    if body is not None and body.replace_documents:
+        trashed, folders = demo.replace_with_demo(db)
+        watcher = getattr(request.app.state, "watcher", None)
+        if folders and watcher is not None:
+            watcher.reload()
+        detail += f", replacing {trashed} documents and {folders} watched folders"
     job = queue.enqueue(db, "seed_demo", {})
-    service.audit_event(db, "demo_seed", "job", job.id, "load the demo company")
+    service.audit_event(db, "demo_seed", "job", job.id, detail)
     return jobs_out(db, [job])[0]
 
 

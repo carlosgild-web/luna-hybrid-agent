@@ -145,6 +145,17 @@ cd backend && .venv/Scripts/python -m app.cli seed-demo             # without Do
 It ends with `11 ingested, 0 skipped`. `python -m app.cli seed-business-db` rebuilds the business database on its own (in `DATA_DIR/business/hilda_luna.db`).
 </details>
 
+### Your own documents and database (optional)
+
+The dashboard has two cards for this ([decision 0046](docs/decisions/0046-dashboard-content-switch.md)):
+
+- **Demo documents.** Once your library has documents of your own, the first-run card becomes a smaller one: *Load the demo documents instead*. It asks first, then moves your documents to the trash (restore them from the Library within 30 days) and stops watching folders, so Luna answers from the demo company alone.
+- **Business database.** Luna's SQL tools read one SQLite database. The card shows which one: none yet, the demo company's, or one set by `BUSINESS_DB_PATH`. *Load the demo database* builds the demo one. Uploading a database of your own from the dashboard is hidden for now; to use your own SQLite file, set `BUSINESS_DB_PATH` in `.env` and restart.
+
+Ask "how many rows does each table have?" and the trace shows the query Luna ran. To name your company in Luna's prompt, set `BUSINESS_NAME` and `BUSINESS_DESCRIPTION` in `.env`.
+
+An operator can also fix the database with `BUSINESS_DB_PATH=C:/path/to/your.db` in `.env` (with Docker, a path inside the container, e.g. `/data/business/your.db` after `docker compose cp your.db app:/data/business/`). The card then only shows it ([decision 0045](docs/decisions/0045-your-own-business-database.md)).
+
 ## 5. Take the tour
 
 **① The company's website:** http://localhost:8000/site. The dark strip on top is the demo guide. It isn't part of the company's design; it shows reviewers the way.

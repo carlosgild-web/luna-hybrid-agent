@@ -795,6 +795,21 @@ def soft_delete_document(db: Session, document_id: int) -> None:
     db.commit()
 
 
+def trash_documents(db: Session, document_ids: list[int], reason: str = "soft delete") -> int:
+    """Moves several documents to the trash in one transaction (invariant 3), each
+    with its audit row. Returns how many moved; ones already there are skipped."""
+    moved = 0
+    for document_id in document_ids:
+        document = get_document(db, document_id)
+        if document.trashed_at is not None:
+            continue
+        document.trashed_at = utcnow()
+        record_audit(db, "delete", "document", document.id, reason)
+        moved += 1
+    db.commit()
+    return moved
+
+
 def restore_document(db: Session, document_id: int) -> None:
     """Takes a document out of the trash. Refused if a document with the same
     name was added to that shelf since: two would answer as one."""

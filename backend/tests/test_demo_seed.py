@@ -34,7 +34,14 @@ def client(runtime):
 
 def test_status_offers_the_demo_on_an_empty_library(client, demo_root):
     body = client.get("/api/demo").json()
-    assert body == {"available": True, "documents": 0, "job": None, "glossary_missing": False}
+    assert body == {
+        "available": True,
+        "documents": 0,
+        "job": None,
+        "glossary_missing": False,
+        "own_documents": 0,
+        "watched_folders": 0,
+    }
 
 
 def test_seed_runs_as_a_job_and_fills_the_library(client, demo_root, runtime):
@@ -50,7 +57,12 @@ def test_seed_runs_as_a_job_and_fills_the_library(client, demo_root, runtime):
     body = client.get("/api/demo").json()
     assert body["documents"] == 3
     assert body["job"]["status"] == "completed"
-    assert body["job"]["result"] == {"ingested": 3, "skipped": 0, "business_db_created": True}
+    assert body["job"]["result"] == {
+        "ingested": 3,
+        "restored": 0,
+        "skipped": 0,
+        "business_db_created": True,
+    }
     with runtime.session_factory() as db:
         actions = db.execute(select(AuditLog.action)).scalars().all()
     assert "demo_seed" in actions
@@ -91,7 +103,12 @@ def test_loading_again_skips_every_file(client, demo_root):
     client.post("/api/demo/seed")
     client.drain()
     job = client.get("/api/demo").json()["job"]
-    assert job["result"] == {"ingested": 0, "skipped": 3, "business_db_created": False}
+    assert job["result"] == {
+        "ingested": 0,
+        "restored": 0,
+        "skipped": 3,
+        "business_db_created": False,
+    }
     assert client.get("/api/demo").json()["documents"] == 3
 
 

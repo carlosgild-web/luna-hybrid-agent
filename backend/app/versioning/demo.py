@@ -13,10 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.models import AuditLog, IngestJob
+from app.db.models import AuditLog, Document, IngestJob
 from app.llm.base import EmbeddingClient
 from app.retrieval.vector_store import VectorStore
-from app.versioning import glossary, service
+from app.versioning import glossary, service, watched
 
 DEMO_DIR = Path(__file__).resolve().parents[2] / "demo" / "hilda-luna"
 
@@ -25,8 +25,32 @@ DEMO_DIR = Path(__file__).resolve().parents[2] / "demo" / "hilda-luna"
 class SeededFile:
     shelf: str
     path: Path
-    status: str  # "ingested" or "skipped_duplicate"
+    status: str  # "ingested", "skipped_duplicate" or "restored" (it was in the trash)
     chunk_count: int = 0
+
+
+def is_demo_document(document: Document) -> bool:
+    return "demo" in (tag.strip().lower() for tag in document.tags.split(","))
+
+
+def own_documents(db: Session) -> list[Document]:
+    """The live documents that aren't the demo company's."""
+    live = db.execute(select(Document).where(Document.trashed_at.is_(None))).scalars()
+    return [d for d in live if not is_demo_document(d)]
+
+
+def replace_with_demo(db: Session) -> tuple[int, int]:
+    """Clears the way for the demo company alone (decision 0046): every document
+    that isn't the demo's goes to the trash, restorable for 30 days, and every
+    watched folder stops being watched (its documents stay where they are), so new
+    files don't mix back in. Returns (documents trashed, folders removed)."""
+    trashed = service.trash_documents(
+        db, [d.id for d in own_documents(db)], reason="replaced by the demo company"
+    )
+    folders = watched.list_folders(db)
+    for folder in folders:
+        watched.remove_folder(db, folder.id)
+    return trashed, len(folders)
 
 
 def seed_demo(
@@ -66,13 +90,29 @@ def seed_demo(
                 vector_store=vector_store,
                 tags=f"demo,{shelf}",
             )
-            results.append(SeededFile(shelf, path, result.status, result.chunk_count))
+            status = result.status
+            if status == "skipped_duplicate" and _restore_if_trashed(db, result.document_id):
+                status = "restored"
+            results.append(SeededFile(shelf, path, status, result.chunk_count))
             if progress is not None:
                 progress(len(results) / total)
     # The demo company's words (decision 0021), unless someone has a glossary already.
     if glossary.demo_glossary_available() and not glossary.list_terms(db):
         glossary.load_demo_glossary(db)
     return results
+
+
+def _restore_if_trashed(db: Session, document_id: int) -> bool:
+    """A demo file already stored is skipped as a duplicate, even when its document
+    is in the trash, so a reload would bring nothing back. It is restored instead."""
+    document = db.get(Document, document_id)
+    if document is None or document.trashed_at is None:
+        return False
+    try:
+        service.restore_document(db, document_id)
+    except service.ConflictError:
+        return False  # a newer file of that name is live: it stays
+    return True
 
 
 def ensure_business_db(db: Session, settings: Settings) -> bool:

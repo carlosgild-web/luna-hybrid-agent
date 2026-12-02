@@ -18,6 +18,7 @@ Usage:
 import argparse
 import datetime as dt
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -116,9 +117,22 @@ def cmd_seed_demo(args: argparse.Namespace) -> int:
 def cmd_seed_business_db(args: argparse.Namespace) -> int:
     """Builds the demo company's business database (seeded, the same every time)."""
     from app.agent.business_seed import seed_business_db
+    from app.agent.tools.business import business_schema
 
     path = Path(args.path) if args.path else get_settings().business_db_file
     existed = path.exists()
+    if existed and not args.force:
+        try:
+            schema = business_schema(path)
+        except sqlite3.DatabaseError:
+            schema = None
+        if schema is None or not schema.demo:
+            print(
+                f"{path} is not the demo database (a database of your own?). "
+                "It was left as it is; --force replaces it with the demo one.",
+                file=sys.stderr,
+            )
+            return 1
     summary = seed_business_db(path)
     print(f"{'replaced' if existed else 'created'}  {summary.path}")
     for table, count in summary.row_counts.items():
@@ -200,7 +214,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     trace = run_agent(
         question,
         llm=runtime.llm_client_for(model),
-        registry=build_registry(documents),
+        registry=build_registry(documents, settings),
         ctx=ToolContext(settings, documents=documents),
         limits=AgentLimits.from_settings(settings),
         model=model,
@@ -384,6 +398,14 @@ def cmd_agent_eval(args: argparse.Namespace) -> int:
             print(
                 f"no business database at {settings.business_db_file}; "
                 "create it with: python -m app.cli seed-business-db"
+            )
+            return 1
+        from app.agent.tools.business import uses_own_database
+
+        if uses_own_database(settings):
+            print(
+                f"{settings.business_db_file} is a business database of your own; the agent "
+                "suite asks about the demo company. Unset BUSINESS_DB_PATH to run it."
             )
             return 1
         runtime = build_runtime(settings)
@@ -669,6 +691,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     business_parser.add_argument(
         "path", nargs="?", help="Database file (default: BUSINESS_DB_PATH or DATA_DIR/business)"
+    )
+    business_parser.add_argument(
+        "--force", action="store_true", help="Replace the file even if it isn't the demo database"
     )
     business_parser.set_defaults(func=cmd_seed_business_db)
 

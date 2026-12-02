@@ -6,6 +6,10 @@ Spanish, like the company; the typed tools answer with English keys and
 translate coded values (channel, category, status), while proper names stay as
 they are. `sql_select` returns the raw rows.
 
+A business database of your own (decision 0045): when `BUSINESS_DB_PATH` names a
+SQLite file without the demo company's tables, only `sql_select` is offered, and
+its description lists that file's tables, read from the file itself.
+
 Money comes back rounded to cents, in USD and in MXN at the rate stored on each
 order, so the model never has to do the arithmetic (agent invariant 12).
 """
@@ -15,7 +19,10 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
@@ -23,6 +30,7 @@ from pydantic import Field, model_validator
 from app.agent.business_db import BusinessDBMissingError, open_business_db
 from app.agent.registry import Tool, ToolArgs, ToolContext, ToolError
 from app.agent.tools.sql_guard import check_select
+from app.core.config import Settings
 
 SQL_MAX_ROWS = 200
 SQL_TIMEOUT_S = 3.0
@@ -383,10 +391,139 @@ def _cell(value: Any) -> Any:
     return value
 
 
+# ------------------------------------------------------- your own database
+
+# The demo company's tables. A database that has them all is the demo one.
+DEMO_TABLES = frozenset(
+    {
+        "productos",
+        "inventario",
+        "clientes",
+        "pedidos",
+        "pedido_detalle",
+        "proveedores",
+        "compras_proveedor",
+    }
+)
+SCHEMA_MAX_CHARS = 8000  # of the schema in sql_select's description
+SCHEMA_SAMPLE_VALUES = 8  # a text column with at most this many values lists them
+SCHEMA_SAMPLE_MAX_CHARS = 40  # longer values aren't listed
+SCHEMA_SAMPLE_BUDGET_S = 2.0  # time to look for those values, for the whole file
+
+
+@dataclass(frozen=True)
+class BusinessSchema:
+    demo: bool  # the demo company's tables are there
+    summary: str  # what sql_select's description says about the tables
+
+
+def business_schema(path: Path) -> BusinessSchema | None:
+    """What the business database at `path` holds; None when there's no file.
+    Cached until the file changes."""
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return _schema(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+
+
+def uses_own_database(settings: Settings) -> bool:
+    """True when the configured business database is one of your own, not the demo's."""
+    schema = business_schema(settings.business_db_file)
+    return schema is not None and not schema.demo
+
+
+@lru_cache(maxsize=4)
+def _schema(path: str, _mtime_ns: int, _size: int) -> BusinessSchema:
+    cx = open_business_db(Path(path))
+    try:
+        objects = cx.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view')"
+            " AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type, name"
+        ).fetchall()
+        tables = {r["name"] for r in objects if r["type"] == "table"}
+        if tables.issuperset(DEMO_TABLES):
+            return BusinessSchema(demo=True, summary=SCHEMA_SUMMARY)
+        return BusinessSchema(demo=False, summary=_describe(cx, objects))
+    finally:
+        cx.close()
+
+
+def _describe(cx: sqlite3.Connection, objects: list[sqlite3.Row]) -> str:
+    """The CREATE statement of each table and view, with the values of its short
+    text columns, so the model can write a WHERE clause that matches."""
+    if not objects:
+        return "The business database has no tables."
+    head = "SQLite. The tables and views of the business database, as created:"
+    deadline = time.monotonic() + SCHEMA_SAMPLE_BUDGET_S
+    parts: list[str] = []
+    used = len(head)
+    for i, obj in enumerate(objects):
+        part = " ".join(obj["sql"].split()) + ";"
+        if obj["type"] == "table":
+            part += "".join(_sample_values(cx, obj["name"], deadline))
+        if used + len(part) + 1 > SCHEMA_MAX_CHARS:
+            rest = [r["name"] for r in objects[i:]]
+            parts.append(
+                f"(and {len(rest)} more, not described here: {', '.join(rest)}; "
+                "SELECT sql FROM sqlite_master WHERE name = '...' gives one's columns)"
+            )
+            break
+        parts.append(part)
+        used += len(part) + 1
+    return "\n".join([head, *parts])
+
+
+def _quote(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _sample_values(cx: sqlite3.Connection, table: str, deadline: float) -> list[str]:
+    if time.monotonic() > deadline:
+        return []
+    columns = [c[0] for c in cx.execute(f"SELECT * FROM {_quote(table)} LIMIT 0").description]
+    cx.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+    lines = []
+    try:
+        for column in columns:
+            col = _quote(column)
+            values = [
+                r[0]
+                for r in cx.execute(
+                    f"SELECT DISTINCT {col} FROM {_quote(table)} WHERE typeof({col}) = 'text'"
+                    f" LIMIT {SCHEMA_SAMPLE_VALUES + 1}"
+                )
+            ]
+            if 0 < len(values) <= SCHEMA_SAMPLE_VALUES and all(
+                len(v) <= SCHEMA_SAMPLE_MAX_CHARS for v in values
+            ):
+                listed = ", ".join("'" + v.replace("'", "''") + "'" for v in sorted(values))
+                lines.append(f"\n  -- {table}.{column}: {listed}")
+    except sqlite3.OperationalError:
+        pass  # out of time (or an unreadable table): the CREATE statement is enough
+    finally:
+        cx.set_progress_handler(None, 0)
+    return lines
+
+
 # ------------------------------------------------------------- declarations
 
 
-def business_tools() -> list[Tool]:
+def _sql_select_tool(description: str) -> Tool:
+    return Tool(name="sql_select", description=description, args=SqlSelectArgs, handler=sql_select)
+
+
+def business_tools(settings: Settings | None = None) -> list[Tool]:
+    """The demo company's tools, or only `sql_select` when `settings` names a
+    business database of your own."""
+    schema = business_schema(settings.business_db_file) if settings is not None else None
+    if schema is not None and not schema.demo:
+        return [
+            _sql_select_tool(
+                "Run one read-only SQL SELECT on the business database and get up to "
+                f"{SQL_MAX_ROWS} rows. Use the exact table and column names below.\n"
+                + schema.summary
+            )
+        ]
     return [
         Tool(
             name="check_inventory",
@@ -420,14 +557,9 @@ def business_tools() -> list[Tool]:
             args=SupplierPurchasesArgs,
             handler=supplier_purchases,
         ),
-        Tool(
-            name="sql_select",
-            description=(
-                "Run one read-only SQL SELECT on the business database and get up to "
-                f"{SQL_MAX_ROWS} rows. Use it only when check_inventory, sales_report and "
-                "supplier_purchases can't answer the question.\n" + SCHEMA_SUMMARY
-            ),
-            args=SqlSelectArgs,
-            handler=sql_select,
+        _sql_select_tool(
+            "Run one read-only SQL SELECT on the business database and get up to "
+            f"{SQL_MAX_ROWS} rows. Use it only when check_inventory, sales_report and "
+            "supplier_purchases can't answer the question.\n" + SCHEMA_SUMMARY
         ),
     ]

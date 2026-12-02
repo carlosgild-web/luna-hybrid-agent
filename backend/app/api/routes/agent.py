@@ -96,7 +96,7 @@ def _run_and_save(
         trace = run_agent(
             question,
             llm=runtime.llm_client_for(model),
-            registry=build_registry(documents),
+            registry=build_registry(documents, settings),
             ctx=ToolContext(settings, documents=documents),
             limits=AgentLimits.from_settings(settings),
             model=model,
