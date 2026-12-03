@@ -5,7 +5,7 @@ from fastapi import APIRouter, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbDep, RuntimeDep
-from app.api.schemas import PurgePreviewOut, WipeIn, WipeQueued
+from app.api.schemas import PurgeIn, PurgePreviewOut, WipeIn, WipeQueued
 from app.jobs import queue
 from app.versioning import wipe
 
@@ -31,7 +31,7 @@ def purge_preview(db: DbDep, runtime: RuntimeDep):
 
 
 @router.post("/purge", status_code=status.HTTP_202_ACCEPTED, response_model=WipeQueued)
-def purge_all(db: DbDep, body: WipeIn):
+def purge_all(db: DbDep, body: PurgeIn):
     """Purge everything for a fresh start. Cannot be undone, except by restoring
-    a backup with the app stopped."""
-    return enqueue_wipe(db, "purge_all", {}, body)
+    a backup with the app stopped. `reset_settings` also resets the RAG profiles."""
+    return enqueue_wipe(db, "purge_all", {"reset_settings": body.reset_settings}, body)

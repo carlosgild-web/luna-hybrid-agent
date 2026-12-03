@@ -302,6 +302,11 @@ export interface WipeIn {
   backup: boolean;
 }
 
+export interface PurgeIn extends WipeIn {
+  /** Also reset the RAG profiles to the defaults in .env. */
+  reset_settings: boolean;
+}
+
 export interface WipeQueued {
   job_id: number;
   backup_job_id: number | null;
@@ -326,6 +331,7 @@ export interface PurgePreview {
   eval_runs: number;
   glossary_terms: number;
   watched_folders: number;
+  rag_profiles: number;
   business_db: "none" | "demo" | "own";
   business_db_managed: boolean;
 }

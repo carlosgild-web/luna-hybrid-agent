@@ -8,6 +8,7 @@ log, RAG profiles, settings, backups and the model caches always survive.
 """
 
 import json
+import logging
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,13 +34,17 @@ from app.db.models import (
     IngestJob,
     Message,
     MessageSource,
+    RagProfile,
     WatchedFolder,
+    utcnow,
 )
 from app.retrieval.vector_store import VectorStore
-from app.versioning import business_db, service
+from app.versioning import business_db, profiles, service
 from app.versioning.service import ConflictError, ProgressCallback
 
 ACTIVE_JOB_STATUSES = ("pending", "running")
+
+log = logging.getLogger(__name__)
 
 
 class WipePreconditionError(ValueError):
@@ -125,6 +130,7 @@ def purge_preview(db: Session, settings: Settings) -> dict:
         "eval_runs": count(EvalRun),
         "glossary_terms": count(GlossaryTerm),
         "watched_folders": count(WatchedFolder),
+        "rag_profiles": count(RagProfile),
         "business_db": status.kind,
         "business_db_managed": status.managed,
     }
@@ -141,6 +147,20 @@ def ensure_no_active_jobs(db: Session) -> None:
     if active:
         raise ConflictError(
             f"{active} job(s) are still queued or running; wait for them or cancel them first"
+        )
+
+
+def ensure_still_alone(db: Session) -> None:
+    """At run time: nothing may be queued next to the wipe (one worker, so the only
+    running job is the wipe itself). Jobs queued while its backup ran, an upload or
+    a watched folder, would lose their staged files or write into what is deleted."""
+    others = db.execute(
+        select(func.count(IngestJob.id)).where(IngestJob.status == "pending")
+    ).scalar_one()
+    if others:
+        raise WipePreconditionError(
+            f"{others} other job(s) were queued meanwhile; nothing was deleted. "
+            "Let them finish, then start the delete again"
         )
 
 
@@ -178,7 +198,11 @@ def delete_collection(
     if progress:
         progress(0.0)
     for document in documents:
-        files += service._purge(db, vector_store, document, f"collection {name!r} deleted")
+        # The Chroma collections are dropped whole below, so no per-chunk deletes
+        # (they would also fail on a generation whose Chroma collection is gone).
+        files += service._purge(
+            db, vector_store, document, f"collection {name!r} deleted", drop_vectors=False
+        )
     # Chunks a rebuild left in a generation for documents purged above are gone;
     # any left over (none expected) would block the collection row.
     leftover = select(Chunk.id).where(Chunk.collection_id.in_(ids))
@@ -200,17 +224,23 @@ def delete_collection(
         f"{folders} watched folder(s)",
     )
     db.commit()
+    # After the commit the delete has happened: cleanup is best effort, so a failure
+    # here is logged and never turns a done delete into a failed (retried) job.
+    # A Chroma collection left behind is dropped when its name is used again
+    # (service._new_generation).
     for chroma_name in chroma_names:
-        vector_store.delete_collection(chroma_name)
+        _best_effort(f"drop vectors {chroma_name}", vector_store.delete_collection, chroma_name)
     removed_files = service.remove_files(settings, files)
-    batches = _drop_intake_batches(settings, {f"existing:{i}" for i in ids})
+    batches = _best_effort(
+        "update intake batches", _unfile_intake_batches, settings, ids, default=0
+    )
     return {
         "name": name,
         "documents": len(documents),
         "generations": len(generations),
         "watched_folders": folders,
         "files_removed": removed_files,
-        "intake_batches_removed": batches,
+        "intake_batches_updated": batches,
     }
 
 
@@ -220,11 +250,15 @@ def purge_everything(
     settings: Settings,
     *,
     keep_job_ids: set[int] | None = None,
+    backed_up: bool = False,
+    reset_settings: bool = False,
 ) -> dict:
     """The fresh start: deletes all documents, collections, vectors and original
     files, chat history, agent traces, evaluation data, glossary, watched folders,
     intake batches, finished jobs and the (managed) business database. Keeps the
-    audit log, RAG profiles, settings, the password and backups."""
+    audit log, the password and backups, and the RAG profiles unless
+    `reset_settings`: then every version goes and a fresh "default" v1 is made
+    from the defaults in .env."""
     counts = purge_preview(db, settings)
     chroma_names = list(db.execute(select(Collection.chroma_collection)).scalars())
 
@@ -245,35 +279,72 @@ def purge_everything(
     db.execute(delete(GlossaryTerm))
     db.execute(delete(WatchedFolder))
     db.execute(delete(Collection))
+    if reset_settings:
+        # Messages and eval runs, the only rows that point at a profile, are gone.
+        db.execute(delete(RagProfile))
     keep = keep_job_ids or set()
     db.execute(
         delete(IngestJob).where(
             IngestJob.status.notin_(ACTIVE_JOB_STATUSES), IngestJob.id.notin_(keep)
         )
     )
-    business_removed: list[str] = []
-    if business_db.is_managed(settings):
-        business_removed = business_db.remove_all(settings)
+    managed = business_db.is_managed(settings)
+    # The backup zip holds app.db, chroma and files, not the business database: when
+    # a backup was asked for, the database is moved next to the backups instead.
+    keep_dir = (
+        settings.backups_dir / f"business-before-purge-{utcnow().strftime('%Y%m%d-%H%M%S')}"
+        if backed_up
+        else None
+    )
+    business_note = ""
+    if managed and counts["business_db"] != "none":
+        business_note = (
+            f"; business DB moved to backups/{keep_dir.name}"
+            if keep_dir
+            else "; business DB removed"
+        )
     service.record_audit(
         db,
         "purge_all",
         "system",
         None,
-        json.dumps({k: v for k, v in counts.items() if not k.startswith("business_db")})
-        + (f"; business DB removed: {', '.join(business_removed)}" if business_removed else ""),
+        json.dumps(
+            {
+                k: v
+                for k, v in counts.items()
+                if not k.startswith("business_db") and (reset_settings or k != "rag_profiles")
+            }
+        )
+        + business_note
+        + ("; settings reset to the defaults" if reset_settings else ""),
     )
     db.commit()
 
+    if reset_settings:
+        # Its own commit, so after the purge's. Were it to fail, the default profile
+        # is still made from .env on first use (profiles.get_active_profile).
+        _best_effort(
+            "create the default profile",
+            lambda: profiles.create_profile_version(
+                db, settings, audit_note="reset by purge everything"
+            ),
+        )
+
+    # Files go only after the rows are committed (a rolled-back purge loses nothing).
+    business_removed: list[str] = []
+    if managed:
+        business_removed = business_db.remove_all(settings, keep_in=keep_dir)
     for name in chroma_names:
-        vector_store.delete_collection(name)
+        _best_effort(f"drop vectors {name}", vector_store.delete_collection, name)
     files_removed = _empty_folder(settings.files_dir)
     _empty_folder(settings.uploads_dir)  # staged uploads and intake batches
     return {
         **counts,
         "files_removed": files_removed,
         "business_db_removed": business_removed,
-        "business_db_kept": not business_db.is_managed(settings)
-        and counts["business_db"] != "none",
+        "business_db_moved_to": str(keep_dir) if keep_dir and business_removed else None,
+        "business_db_kept": not managed and counts["business_db"] != "none",
+        "settings_reset": reset_settings,
     }
 
 
@@ -294,19 +365,52 @@ def _empty_folder(folder: Path) -> int:
     return removed
 
 
-def _drop_intake_batches(settings: Settings, shelves: set[str]) -> int:
-    """Cancels intake batches that would file something into a deleted collection."""
+def _unfile_intake_batches(settings: Settings, collection_ids: list[int]) -> int:
+    """Takes a deleted shelf out of pending intake batches: files suggested for it
+    get no shelf (the user picks another), and it leaves the alternatives, the
+    near-duplicate hints and the suggestions. Other files stay as they were.
+    Returns how many batches changed."""
+    refs = {f"existing:{i}" for i in collection_ids}
     root = settings.uploads_dir / "intake"
     if not root.is_dir():
         return 0
-    removed = 0
+    changed = 0
     for folder in root.iterdir():
         manifest = folder / "manifest.json"
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if any(f.get("shelf") in shelves for f in data.get("files", [])):
-            shutil.rmtree(folder, ignore_errors=True)
-            removed += 1
-    return removed
+        touched = False
+        for item in data.get("files", []):
+            similar = item.get("similar_to") or {}
+            if similar.get("shelf_id") in collection_ids:
+                item["similar_to"] = None
+                touched = True
+            if item.get("shelf") in refs:
+                item["shelf"] = None
+                item["confidence"] = "low"
+                item["reason"] = "Its suggested shelf was deleted: pick another"
+                touched = True
+            alternatives = [a for a in item.get("alternatives", []) if a not in refs]
+            if alternatives != item.get("alternatives", []):
+                item["alternatives"] = alternatives
+                touched = True
+        shelves = [s for s in data.get("shelves", []) if s.get("ref") not in refs]
+        if shelves != data.get("shelves", []):
+            data["shelves"] = shelves
+            touched = True
+        if touched:
+            manifest.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
+            )
+            changed += 1
+    return changed
+
+
+def _best_effort(what: str, fn, *args, default=None):
+    try:
+        return fn(*args)
+    except Exception:
+        log.exception("wipe cleanup failed: %s", what)
+        return default

@@ -75,6 +75,7 @@ def test_preview_counts(client, filled):
     assert preview["chat_sessions"] == 1 and preview["eval_sets"] == 1
     assert preview["glossary_terms"] == 1 and preview["watched_folders"] == 1
     assert preview["business_db"] == "demo" and preview["business_db_managed"] is True
+    assert preview["rag_profiles"] == 0, "the default profile is made on first use"
 
 
 def test_purge_everything(client, runtime, filled):
@@ -99,6 +100,10 @@ def test_purge_everything(client, runtime, filled):
     assert list(runtime.settings.files_dir.iterdir()) == []
     assert list(runtime.settings.uploads_dir.iterdir()) == []
     assert not runtime.settings.business_db_file.exists()
+    [kept] = runtime.settings.backups_dir.glob("business-before-purge-*")
+    assert (kept / runtime.settings.business_db_file.name).is_file(), (
+        "backup zips don't hold the business DB, so it is moved aside"
+    )
     assert list(runtime.settings.backups_dir.glob("*.zip")), "the backup made first is kept"
     with runtime.session_factory() as db:
         assert fts.search(db, "kiln Mondays", 5) == []
@@ -135,3 +140,47 @@ def test_operator_business_db_is_kept(runtime, tmp_path):
 def test_purge_needs_the_tick(client):
     assert client.post("/api/purge", json={"confirm": False}).status_code == 422
     assert client.post("/api/purge", json={}).status_code == 422
+
+
+def test_without_backup_the_business_db_is_deleted(client, runtime, filled):
+    client.post("/api/purge", json={"confirm": True, "backup": False})
+    client.drain()
+    assert not runtime.settings.business_db_file.exists()
+    assert not list(runtime.settings.backups_dir.glob("business-before-purge-*"))
+
+
+def _profiles(runtime) -> list[tuple[str, int, int]]:
+    with runtime.session_factory() as db:
+        rows = db.execute(select(RagProfile).order_by(RagProfile.id)).scalars()
+        return [(p.name, p.version, p.retrieval_top_k) for p in rows]
+
+
+def _change_settings(client) -> None:
+    [profile] = client.get("/api/profiles").json()
+    changed = client.post("/api/profiles", json={"name": profile["name"], "retrieval_top_k": 3})
+    assert changed.status_code == 201, changed.text
+
+
+def test_settings_are_kept_unless_reset(client, runtime, filled):
+    _change_settings(client)
+    before = _profiles(runtime)
+    assert len(before) == 2
+
+    client.post("/api/purge", json={"confirm": True, "backup": False})
+    client.drain()
+    assert _profiles(runtime) == before
+
+
+def test_reset_settings_starts_from_the_defaults(client, runtime, filled):
+    _change_settings(client)
+    response = client.post(
+        "/api/purge", json={"confirm": True, "backup": False, "reset_settings": True}
+    )
+    assert response.status_code == 202
+    client.drain()
+
+    assert _profiles(runtime) == [("default", 1, runtime.settings.retrieval_top_k)]
+    [entry] = client.get("/api/audit", params={"action": "purge_all"}).json()
+    assert "settings reset to the defaults" in entry["detail"]
+    [created] = client.get("/api/audit", params={"action": "settings_change"}).json()[:1]
+    assert "reset by purge everything" in created["detail"]

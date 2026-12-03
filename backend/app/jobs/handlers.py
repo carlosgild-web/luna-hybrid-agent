@@ -173,6 +173,7 @@ def handle_delete_collection(
 ) -> dict:
     """Deletes a collection permanently (decision 0048), after its backup if asked."""
     wipe.ensure_backup_done(db, payload.get("backup_job_id"))
+    wipe.ensure_still_alone(db)
     return wipe.delete_collection(
         db, runtime.vector_store, runtime.settings, payload["collection_id"], progress
     )
@@ -184,10 +185,18 @@ def handle_purge_all(
     """Purge everything for a fresh start (decision 0048), after its backup if asked."""
     backup_job_id = payload.get("backup_job_id")
     wipe.ensure_backup_done(db, backup_job_id)
+    wipe.ensure_still_alone(db)
     progress(0.0)
     # The backup job stays listed, so the queue still shows which zip came first.
     keep = {backup_job_id} if backup_job_id else set()
-    return wipe.purge_everything(db, runtime.vector_store, runtime.settings, keep_job_ids=keep)
+    return wipe.purge_everything(
+        db,
+        runtime.vector_store,
+        runtime.settings,
+        keep_job_ids=keep,
+        backed_up=backup_job_id is not None,
+        reset_settings=bool(payload.get("reset_settings")),
+    )
 
 
 def handle_run_eval(

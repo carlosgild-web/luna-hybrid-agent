@@ -22,8 +22,11 @@ Two permanent deletes, both an explicit exception to invariant 3:
    chat history, agent traces, feedback, evaluation data, glossary terms, watched folders,
    staged uploads and intake batches, and finished jobs. It also removes the business database
    with its `.bak` copies, but only when the app manages it: a `BUSINESS_DB_PATH` file is the
-   operator's and is kept. The audit log, RAG profiles and settings, the password, backups and
-   downloaded models survive. The next upload recreates the `default` shelf.
+   operator's and is kept. The audit log, the password, backups and downloaded models survive. RAG
+   profiles survive too, unless **Reset settings too** is ticked (off by default): then every
+   profile version is deleted and a fresh `default` v1 is made from the values in `.env`. That
+   is safe because messages and evaluation runs, the only rows that point at a profile, are
+   purged in the same transaction. The next upload recreates the `default` shelf.
 
 Guards:
 
@@ -34,7 +37,15 @@ Guards:
   and the worker runs jobs oldest-first. If that backup did not complete, the wipe fails at
   once without retrying, and nothing is deleted.
 - Nothing is queued while another job is pending or running (409), so an ingest or a reindex
-  cannot race the delete.
+  cannot race the delete. The handler checks again when it runs: a job queued while the
+  backup ran makes the wipe fail and delete nothing. A failed wipe is not retried from the
+  queue; it is started again from its dialog, confirmed and backed up again.
+- Backup zips hold `app.db`, `chroma` and `files`, not the business database. With the backup
+  ticked, purge moves the business database and its `.bak` copies to
+  `backups/business-before-purge-<time>/`; without it, they are deleted.
+- Cleanup after the commit (dropping Chroma collections, original files, intake suggestions)
+  is best effort and logged. A Chroma collection left behind is emptied when a new collection
+  reuses its name.
 - Both run as jobs (`delete_collection`, `purge_all`) through the service layer
   (`versioning/wipe.py`) and are audited (`collection_delete`, `purge_all`).
 

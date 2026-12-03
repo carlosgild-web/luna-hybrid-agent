@@ -198,6 +198,7 @@ export default function Dashboard() {
 /** Purge everything for a fresh start (decision 0048). */
 function DangerZone() {
   const [open, setOpen] = useState(false);
+  const [resetSettings, setResetSettings] = useState(false);
   const purge = usePurgeAll();
   const preview = usePurgePreview(open);
   const jobs = useJobs();
@@ -213,6 +214,7 @@ function DangerZone() {
     ["Evaluation runs", p?.eval_runs],
     ["Glossary terms", p?.glossary_terms],
     ["Watched folders", p?.watched_folders],
+    ...(resetSettings ? ([["RAG profile versions", p?.rag_profiles]] as [string, number | undefined][]) : []),
   ];
   const businessDb =
     p?.business_db === "none"
@@ -220,8 +222,8 @@ function DangerZone() {
       : p && !p.business_db_managed
         ? "The business database is set by BUSINESS_DB_PATH, so it is kept."
         : p?.business_db === "own"
-          ? "Your own business database is deleted, with its .bak copies. Upload it again afterwards if you still need it."
-          : "The demo business database is deleted. Load it again from this dashboard afterwards.";
+          ? "Your own business database is taken away, with its .bak copies. Backup zips don't hold it: with \"Make a backup first\" it is moved to a business-before-purge folder in the backups folder, otherwise it is deleted."
+          : "The demo business database is taken away (with any .bak copies of your own). Load it again from this dashboard afterwards.";
   const warnings: ReactNode[] = [
     <>
       <strong>Every document, version and collection</strong> is deleted, with the search index and the original
@@ -229,7 +231,16 @@ function DangerZone() {
     </>,
     "All chat history, agent traces, answer feedback, evaluation sets and runs, glossary terms and watched folders are deleted.",
     businessDb,
-    "Kept: the audit log (with an entry for this purge), RAG profiles and settings, the password, backups and the downloaded models.",
+    resetSettings ? (
+      <>
+        <strong>Settings are reset too:</strong> every RAG profile version ({p?.rag_profiles ?? 0}) is deleted and a
+        fresh default profile is made from the values in <code>.env</code> (models, chunking, top-k, temperature,
+        prompt).
+      </>
+    ) : (
+      "RAG profiles and settings are kept (tick \"Reset settings too\" below to reset them)."
+    ),
+    "Kept: the audit log (with an entry for this purge), the password, backups and the downloaded models.",
     "The only way back is restoring a backup, with the app stopped.",
   ];
   return (
@@ -266,9 +277,36 @@ function DangerZone() {
           warnings={warnings}
           confirmLabel="Purge everything permanently"
           busy={purge.isPending || preview.isLoading}
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            setOpen(false);
+            setResetSettings(false);
+          }}
           onConfirm={({ backup }) =>
-            purge.mutate({ confirm: true, backup }, { onSettled: () => setOpen(false) })
+            purge.mutate(
+              { confirm: true, backup, reset_settings: resetSettings },
+              {
+                onSettled: () => {
+                  setOpen(false);
+                  setResetSettings(false);
+                },
+              },
+            )
+          }
+          options={
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={resetSettings}
+                onChange={(e) => setResetSettings(e.target.checked)}
+              />
+              <span>
+                Reset settings too{" "}
+                <span className="text-muted-foreground">
+                  (RAG profiles back to the defaults in .env; unticked, your settings are kept)
+                </span>
+              </span>
+            </label>
           }
         >
           <ErrorNote error={preview.error} />

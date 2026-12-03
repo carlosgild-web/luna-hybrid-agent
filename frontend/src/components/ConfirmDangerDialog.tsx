@@ -9,6 +9,7 @@ export function ConfirmDangerDialog({
   title,
   warnings,
   children,
+  options,
   confirmLabel,
   busy,
   onConfirm,
@@ -18,6 +19,8 @@ export function ConfirmDangerDialog({
   warnings: ReactNode[];
   /** What will be deleted: a document list, or counts. */
   children?: ReactNode;
+  /** More options, shown above the backup tick (e.g. "Reset settings too"). */
+  options?: ReactNode;
   confirmLabel: string;
   busy?: boolean;
   onConfirm: (options: { backup: boolean }) => void;
@@ -55,6 +58,7 @@ export function ConfirmDangerDialog({
         </div>
         {children}
         <div className="space-y-2 border-t pt-3">
+          {options}
           <label className="flex items-start gap-2">
             <input
               type="checkbox"

@@ -13,6 +13,7 @@ blue/green collection rebuilds on embedding/chunking changes.
 import datetime as dt
 import difflib
 import hashlib
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from app.ingest.parsers import SUPPORTED_EXTENSIONS, parse_file
 from app.ingest.parsers.base import ParsedDocument
 from app.llm.base import EmbeddingClient
 from app.retrieval.vector_store import VectorStore
+
+log = logging.getLogger(__name__)
 
 DEFAULT_COLLECTION_NAME = "default"
 DEFAULT_TRASH_DAYS = 30
@@ -183,6 +186,9 @@ def _new_generation(
     )
     db.add(collection)
     db.flush()
+    # No row owns this name yet, so anything Chroma still holds under it was left
+    # by a deleted collection whose cleanup failed (decision 0048): start empty.
+    vector_store.delete_collection(collection.chroma_collection)
     vector_store.get_or_create_collection(
         collection.chroma_collection, metadata=_vector_metadata(collection)
     )
@@ -845,7 +851,12 @@ def has_expired_trash(db: Session, *, older_than_days: int = DEFAULT_TRASH_DAYS)
 
 
 def _purge(
-    db: Session, vector_store: VectorStore, document: Document, reason: str
+    db: Session,
+    vector_store: VectorStore,
+    document: Document,
+    reason: str,
+    *,
+    drop_vectors: bool = True,
 ) -> list[tuple[str, str]]:
     """Hard-deletes one document with its chunks in every collection
     generation, and audits it. The caller commits, then removes the original
@@ -862,6 +873,8 @@ def _purge(
         for chunk in live:
             by_collection.setdefault(chunk.collection_id, []).append(chunk)
         for collection_id, collection_chunks in by_collection.items():
+            if not drop_vectors:  # the caller drops the whole Chroma collection
+                break
             collection = db.get(Collection, collection_id)
             vector_store.delete(
                 collection.chroma_collection, [_vector_id(c) for c in collection_chunks]
@@ -894,9 +907,16 @@ def remove_files(settings: Settings | None, files: list[tuple[str, str]]) -> int
     removed = 0
     for sha256, ext in files:
         path = file_store.files_path_for(settings.files_dir, sha256, ext)
-        if path.is_file():
+        try:
             path.unlink()
-            removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # The purge is committed; a file still open (e.g. on Windows while it
+            # is downloaded) stays behind rather than failing the job.
+            log.warning("could not remove a purged original", extra={"file": path.name})
+            continue
+        removed += 1
     return removed
 
 

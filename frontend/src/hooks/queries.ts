@@ -56,13 +56,19 @@ export function useJobs() {
   });
 
   const activeIds = useRef<Set<number>>(new Set());
+  // Ended wipe jobs already accounted for; null until the first poll, so wipes that
+  // ended before the page opened don't refetch everything.
+  const endedWipes = useRef<Set<number> | null>(null);
   useEffect(() => {
     if (!query.data) return;
     const nowActive = new Set(query.data.filter(isActiveJob).map((j) => j.id));
-    const finishedIds = [...activeIds.current].filter((id) => !nowActive.has(id));
-    const finished = finishedIds.length > 0;
+    const finished = [...activeIds.current].some((id) => !nowActive.has(id));
     activeIds.current = nowActive;
-    const wiped = query.data.some((j) => finishedIds.includes(j.id) && WIPE_JOBS.has(j.job_type));
+    // A wipe can be queued and end between two polls, so look for new ended ones.
+    const ended = query.data.filter((j) => WIPE_JOBS.has(j.job_type) && !isActiveJob(j)).map((j) => j.id);
+    const known = endedWipes.current;
+    endedWipes.current = new Set(ended);
+    const wiped = known !== null && ended.some((id) => !known.has(id));
     if (wiped) {
       client.invalidateQueries();
     } else if (finished) {

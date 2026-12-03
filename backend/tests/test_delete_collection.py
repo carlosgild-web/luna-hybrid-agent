@@ -177,3 +177,99 @@ def test_failed_backup_deletes_nothing(client, runtime, shelves, monkeypatch):
     job = next(j for j in client.get("/api/jobs").json() if j["id"] == response.json()["job_id"])
     assert job["status"] == "failed" and "backup" in job["error"]
     assert _count(runtime, Collection, Collection.name == "papers") == 2
+
+
+def test_a_failed_wipe_is_not_retried_from_the_queue(client, runtime, shelves, monkeypatch):
+    monkeypatch.setattr(backup, "create_backup", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    response = client.request(
+        "DELETE", f"/api/collections/{shelves['active']}", json={"confirm": True}
+    )
+    client.drain()
+    retry = client.post(f"/api/jobs/{response.json()['job_id']}/retry")
+    assert retry.status_code == 409
+    assert "dialog" in retry.json()["detail"]
+
+
+def test_a_job_queued_meanwhile_stops_the_wipe(client, runtime, shelves):
+    response = client.request(
+        "DELETE", f"/api/collections/{shelves['active']}", json={"confirm": True}
+    )
+    with runtime.session_factory() as db:  # e.g. an upload while the backup runs
+        db.add(IngestJob(job_type="reindex_collection", payload="{}", status="pending"))
+        db.commit()
+    from app.jobs import queue
+
+    worker = client.app.state.worker
+    worker.run_once()  # the backup
+    worker.run_once()  # the wipe: refused
+    with runtime.session_factory() as db:
+        job = queue.get_job(db, response.json()["job_id"])
+        assert job.status == "failed" and "queued meanwhile" in job.error
+    assert _count(runtime, Collection, Collection.name == "papers") == 2
+
+
+def test_a_deleted_shelf_leaves_intake_batches_unfiled(client, runtime, shelves):
+    import json
+
+    ref = f"existing:{shelves['active']}"
+    other = "existing:999"
+    batch = runtime.settings.uploads_dir / "intake" / "b1"
+    batch.mkdir(parents=True)
+    manifest = {
+        "created_at": "2026-12-03T00:00:00+00:00",
+        "files": [
+            {"key": "f0", "shelf": ref, "alternatives": [other], "similar_to": None},
+            {
+                "key": "f1",
+                "shelf": other,
+                "alternatives": [ref],
+                "similar_to": {"shelf_id": shelves["papers"]},
+            },
+        ],
+        "shelves": [{"ref": ref}, {"ref": other}],
+    }
+    (batch / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    client.request(
+        "DELETE", f"/api/collections/{shelves['active']}", json={"confirm": True, "backup": False}
+    )
+    client.drain()
+
+    data = json.loads((batch / "manifest.json").read_text(encoding="utf-8"))
+    f0, f1 = data["files"]
+    assert f0["shelf"] is None and f0["alternatives"] == [other]
+    assert f1["shelf"] == other and f1["alternatives"] == [] and f1["similar_to"] is None
+    assert data["shelves"] == [{"ref": other}]
+
+
+def test_a_reused_name_starts_with_no_old_vectors(client, runtime, shelves):
+    client.request(
+        "DELETE", f"/api/collections/{shelves['active']}", json={"confirm": True, "backup": False}
+    )
+    client.drain()
+    # As if dropping the vectors had failed after the delete was committed.
+    runtime.vector_store.get_or_create_collection("papers__g1", {"embedding_model": "x"})
+    runtime.vector_store.upsert("papers__g1", ["1:1"], [[0.1] * 8], [{}], ["stale"])
+
+    created = client.post("/api/collections", json={"name": "papers"}).json()
+    assert created["chroma_collection"] == "papers__g1"
+    assert runtime.vector_store.count("papers__g1") == 0
+
+
+def test_an_open_original_does_not_fail_the_delete(client, runtime, shelves, monkeypatch):
+    from pathlib import Path
+
+    real_unlink = Path.unlink
+
+    def locked(self, *args, **kwargs):
+        if self.parent == runtime.settings.files_dir:
+            raise PermissionError("in use")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    response = client.request(
+        "DELETE", f"/api/collections/{shelves['active']}", json={"confirm": True, "backup": False}
+    )
+    client.drain()
+    job = next(j for j in client.get("/api/jobs").json() if j["id"] == response.json()["job_id"])
+    assert job["status"] == "completed"
+    assert _count(runtime, Collection, Collection.name == "papers") == 0

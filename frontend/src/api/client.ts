@@ -17,6 +17,7 @@ import type {
   InspectIn,
   InspectOut,
   Job,
+  PurgeIn,
   PurgePreview,
   WipeIn,
   WipeQueued,
@@ -184,7 +185,7 @@ export const api = {
     request<WipeQueued>(`/collections/${id}`, json("DELETE", body)),
   purgePreview: () => request<PurgePreview>("/purge/preview"),
   /** Purge everything for a fresh start. Cannot be undone. */
-  purgeAll: (body: WipeIn) => request<WipeQueued>("/purge", json("POST", body)),
+  purgeAll: (body: PurgeIn) => request<WipeQueued>("/purge", json("POST", body)),
 
   jobs: () => request<Job[]>(`/jobs${query({ limit: 200 })}`),
   demo: () => request<DemoStatus>("/demo"),

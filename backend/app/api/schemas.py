@@ -224,6 +224,12 @@ class WipeIn(BaseModel):
     backup: bool = True
 
 
+class PurgeIn(WipeIn):
+    # Also delete every RAG profile version and start again from the defaults
+    # in .env (a fresh "default" v1).
+    reset_settings: bool = False
+
+
 class WipeQueued(BaseModel):
     job_id: int
     backup_job_id: int | None = None
@@ -255,6 +261,7 @@ class PurgePreviewOut(BaseModel):
     eval_runs: int
     glossary_terms: int
     watched_folders: int
+    rag_profiles: int  # profile versions; kept unless reset_settings
     business_db: str  # none | demo | own
     business_db_managed: bool
 

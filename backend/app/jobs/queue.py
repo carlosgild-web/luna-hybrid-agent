@@ -152,8 +152,18 @@ def cancel(db: Session, job_id: int) -> IngestJob:
     return get_job(db, job_id)
 
 
+# Permanent deletes are started again from their dialog (a fresh confirmation and
+# backup), never retried from the queue (decision 0048).
+NO_RETRY = {"delete_collection", "purge_all"}
+
+
 def retry(db: Session, job_id: int) -> IngestJob:
     job = get_job(db, job_id)
+    if job.job_type in NO_RETRY:
+        raise ConflictError(
+            "a permanent delete is not retried from the queue: start it again from its "
+            "dialog, so it is confirmed and backed up again"
+        )
     retried = _transition(
         db,
         job_id,
