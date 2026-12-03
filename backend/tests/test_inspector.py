@@ -278,3 +278,55 @@ def test_retrieve_many_rejects_a_bad_weight(runtime, shelf):
             vector_store=runtime.vector_store,
             vector_weight=2.0,
         )
+
+
+# --- Send to the model -----------------------------------------------------------
+
+
+def _answer_events(client, body) -> list[tuple[str, object]]:
+    import json
+
+    response = client.post("/api/retrieve/inspect/answer", json=body)
+    assert response.status_code == 200, response.text
+    events = []
+    for block in response.text.replace("\r\n", "\n").split("\n\n"):
+        lines = block.strip().splitlines()
+        if not lines:
+            continue
+        event = lines[0].removeprefix("event: ")
+        events.append((event, json.loads(lines[1].removeprefix("data: "))))
+    return events
+
+
+def test_send_to_the_model_answers_the_shown_prompt(client, runtime, shelf):
+    shown = _inspect(client, shelf, top_k=3)["prompt"]
+    runtime.fake_llm._responses.append("The kiln is checked weekly [1].")
+
+    events = _answer_events(client, {"question": QUESTION, "collection_id": shelf, "top_k": 3})
+
+    assert runtime.fake_llm.calls[-1] == shown, "the model gets exactly the prompt shown"
+    kinds = [kind for kind, _ in events]
+    assert kinds[0] == "start" and kinds[-1] == "done"
+    text = "".join(data["text"] for kind, data in events if kind == "token")
+    assert text == "The kiln is checked weekly [1]."
+    assert events[-1][1]["citation_status"] == "ok"
+
+
+def test_send_to_the_model_without_passages_skips_the_model(client, runtime):
+    with runtime.session_factory() as db:
+        empty = service.create_collection(
+            db, runtime.vector_store, name="empty", embedding_model="fake"
+        ).id
+    events = _answer_events(client, {"question": QUESTION, "collection_id": empty})
+    assert runtime.fake_llm.calls == [], "the chat answers 'not found' without the model"
+    assert events[-1][1]["not_found"] is True
+
+
+def test_send_to_the_model_reports_a_model_failure(client, runtime, shelf, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(runtime.fake_llm, "stream_generate", broken)
+    events = _answer_events(client, {"question": QUESTION, "collection_id": shelf})
+    assert events[-1][0] == "error"

@@ -1,7 +1,11 @@
 """Retrieval without generation (PLAN.md section 8): the chunks and scores
 an answer would be built from."""
 
+import time
+from collections.abc import Iterator
+
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbDep, RuntimeDep
@@ -16,11 +20,14 @@ from app.api.schemas import (
     RetrieveIn,
     RetrieveOut,
 )
+from app.api.sse import SSE_HEADERS, drive_sync_stream, sse
 from app.core.runtime import Runtime
 from app.db.models import Collection
+from app.retrieval.citations import NOT_APPLICABLE, citation_status
 from app.retrieval.glossary import expand_with_glossary
 from app.retrieval.inspector import inspect_retrieval
 from app.retrieval.onnx_reranker import model_ready
+from app.retrieval.prompt import NOT_FOUND_PHRASE
 from app.retrieval.retrieve import RetrievedChunk, retrieve
 from app.versioning import profiles, service
 
@@ -77,6 +84,86 @@ def inspect(db: DbDep, runtime: RuntimeDep, body: InspectIn):
     """The retrieval inspector: every fused candidate with its vector and
     keyword ranks and scores, which ones the model would see, and the final
     prompt. Read-only; the defaults match the console chat."""
+    profile, result, available = _inspect(db, runtime, body)
+    return InspectOut(
+        question=result.question,
+        expanded_question=result.expanded_question,
+        collection_ids=result.collection_ids,
+        profile_id=profile.id,
+        profile_name=profile.name,
+        profile_version=profile.version,
+        parameters=InspectParameters(**result.parameters),
+        reranker_available=available,
+        chunks=[
+            InspectChunkOut(
+                **chunk_out(i.rank, i.chunk).model_dump(),
+                sent=i.sent,
+                vector_rank=i.chunk.vector_rank,
+                vector_score=i.chunk.vector_score,
+                keyword_rank=i.chunk.keyword_rank,
+                keyword_score=i.chunk.keyword_score,
+                fused_score=i.chunk.fused_score,
+                rerank_score=i.rerank_score,
+            )
+            for i in result.chunks
+        ],
+        prompt=result.prompt,
+        timings=InspectTimings(**vars(result.timings)),
+    )
+
+
+@router.post(
+    "/retrieve/inspect/answer",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}, "description": "SSE stream"}},
+)
+def inspect_answer(db: DbDep, runtime: RuntimeDep, body: InspectIn):
+    """'Send to the model': the inspector's final prompt, answered once by the
+    profile's chat model with its temperature, streamed. The prompt is rebuilt
+    here from the same parameters, never taken from the client. Nothing is saved:
+    the inspector stays read-only."""
+    body = body.model_copy(update={"include_prompt": True})
+    profile, result, _ = _inspect(db, runtime, body)
+    sent = sum(1 for i in result.chunks if i.sent)
+    stream = _answer_stream(runtime, result.prompt, profile.chat_model, profile.temperature, sent)
+    return StreamingResponse(
+        drive_sync_stream(stream), media_type="text/event-stream", headers=SSE_HEADERS
+    )
+
+
+def _answer_stream(
+    runtime: Runtime, prompt: str | None, chat_model: str, temperature: float, sources: int
+) -> Iterator[str]:
+    yield sse("start", {"model": chat_model, "temperature": temperature})
+    started = time.perf_counter()
+    if not prompt:  # nothing reached the prompt: the chat says so without the model
+        yield sse("token", {"text": NOT_FOUND_PHRASE})
+        yield sse("done", {"ms": 0, "not_found": True, "citation_status": NOT_APPLICABLE})
+        return
+    parts: list[str] = []
+    try:
+        llm = runtime.llm_client_for(chat_model)
+        for piece in llm.stream_generate(
+            prompt, temperature=temperature, num_ctx=runtime.settings.ollama_num_ctx
+        ):
+            parts.append(piece)
+            yield sse("token", {"text": piece})
+    except Exception as exc:
+        from app.api.routes.chat import generation_error_detail  # chat imports this module
+
+        yield sse("error", {"detail": generation_error_detail(exc, chat_model)})
+        return
+    yield sse(
+        "done",
+        {
+            "ms": round((time.perf_counter() - started) * 1000),
+            "not_found": False,
+            "citation_status": citation_status("".join(parts), sources),
+        },
+    )
+
+
+def _inspect(db: Session, runtime: Runtime, body: InspectIn):
     settings = runtime.settings
     profile = profiles.get_active_profile(
         db, settings, body.profile or profiles.DEFAULT_PROFILE_NAME
@@ -112,31 +199,7 @@ def inspect(db: DbDep, runtime: RuntimeDep, body: InspectIn):
         reranker=runtime.reranker if rerank and available else None,
         include_prompt=body.include_prompt,
     )
-    return InspectOut(
-        question=result.question,
-        expanded_question=result.expanded_question,
-        collection_ids=result.collection_ids,
-        profile_id=profile.id,
-        profile_name=profile.name,
-        profile_version=profile.version,
-        parameters=InspectParameters(**result.parameters),
-        reranker_available=available,
-        chunks=[
-            InspectChunkOut(
-                **chunk_out(i.rank, i.chunk).model_dump(),
-                sent=i.sent,
-                vector_rank=i.chunk.vector_rank,
-                vector_score=i.chunk.vector_score,
-                keyword_rank=i.chunk.keyword_rank,
-                keyword_score=i.chunk.keyword_score,
-                fused_score=i.chunk.fused_score,
-                rerank_score=i.rerank_score,
-            )
-            for i in result.chunks
-        ],
-        prompt=result.prompt,
-        timings=InspectTimings(**vars(result.timings)),
-    )
+    return profile, result, available
 
 
 @router.get("/chunks/{chunk_id}", response_model=ChunkDetail)
