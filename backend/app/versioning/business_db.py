@@ -128,6 +128,20 @@ def install_own(
     return get_status(settings)
 
 
+def remove_all(settings: Settings) -> list[str]:
+    """Purge everything (decision 0048): deletes the managed business database, the
+    name it was uploaded under and its `.bak` copies. Returns the removed file names.
+    The caller audits; an operator's file (BUSINESS_DB_PATH) is never touched."""
+    _require_managed(settings)
+    path = settings.business_db_file
+    removed = []
+    for candidate in [path, _source_file(path), *_backups(path)]:
+        if candidate.is_file():
+            candidate.unlink()
+            removed.append(candidate.name)
+    return removed
+
+
 # ---------------------------------------------------------------------- helpers
 
 

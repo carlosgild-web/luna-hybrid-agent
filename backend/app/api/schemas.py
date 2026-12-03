@@ -214,6 +214,51 @@ class JobQueued(BaseModel):
     target_collection_id: int | None = None
 
 
+# --- Delete collection / purge everything (decision 0048) ----------------------
+
+
+class WipeIn(BaseModel):
+    """Both permanent deletes need the "I have read the warnings" tick."""
+
+    confirm: Literal[True]
+    backup: bool = True
+
+
+class WipeQueued(BaseModel):
+    job_id: int
+    backup_job_id: int | None = None
+
+
+class PreviewDocumentOut(BaseModel):
+    id: int
+    filename: str
+    versions: int
+    trashed: bool
+
+
+class CollectionDeletePreviewOut(BaseModel):
+    id: int
+    name: str
+    generations: int
+    documents: list[PreviewDocumentOut]
+    watched_folders: list[str]
+    chat_sessions: int
+
+
+class PurgePreviewOut(BaseModel):
+    documents: int
+    versions: int
+    collections: int
+    chat_sessions: int
+    agent_traces: int
+    eval_sets: int
+    eval_runs: int
+    glossary_terms: int
+    watched_folders: int
+    business_db: str  # none | demo | own
+    business_db_managed: bool
+
+
 # --- Jobs ---------------------------------------------------------------------
 
 

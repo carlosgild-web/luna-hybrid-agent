@@ -29,6 +29,8 @@ JOB_TYPES = {
     "backup",
     "purge_trash",
     "purge_document",
+    "delete_collection",
+    "purge_all",
     "run_eval",
 }
 TERMINAL = {"completed", "failed", "cancelled"}

@@ -12,7 +12,7 @@ from app.db import backup
 from app.eval import service as eval_service
 from app.ingest import intake
 from app.ingest.uploads import discard_staged
-from app.versioning import demo, service
+from app.versioning import demo, service, wipe
 from app.versioning.service import ProgressCallback
 
 Handler = Callable[[Session, dict, Runtime, ProgressCallback], dict]
@@ -154,7 +154,7 @@ def handle_purge_trash(
     db: Session, payload: dict, runtime: Runtime, progress: ProgressCallback
 ) -> dict:
     """Empties the 30-day trash (decision 0018). In the worker: it deletes vectors."""
-    purged = service.purge_expired_trash(db, runtime.vector_store)
+    purged = service.purge_expired_trash(db, runtime.vector_store, settings=runtime.settings)
     return {"purged": len(purged), "document_ids": purged}
 
 
@@ -162,8 +162,32 @@ def handle_purge_document(
     db: Session, payload: dict, runtime: Runtime, progress: ProgressCallback
 ) -> dict:
     """'Delete permanently' for one document in the trash."""
-    filename = service.purge_document(db, runtime.vector_store, payload["document_id"])
+    filename = service.purge_document(
+        db, runtime.vector_store, payload["document_id"], settings=runtime.settings
+    )
     return {"purged": 1, "filename": filename}
+
+
+def handle_delete_collection(
+    db: Session, payload: dict, runtime: Runtime, progress: ProgressCallback
+) -> dict:
+    """Deletes a collection permanently (decision 0048), after its backup if asked."""
+    wipe.ensure_backup_done(db, payload.get("backup_job_id"))
+    return wipe.delete_collection(
+        db, runtime.vector_store, runtime.settings, payload["collection_id"], progress
+    )
+
+
+def handle_purge_all(
+    db: Session, payload: dict, runtime: Runtime, progress: ProgressCallback
+) -> dict:
+    """Purge everything for a fresh start (decision 0048), after its backup if asked."""
+    backup_job_id = payload.get("backup_job_id")
+    wipe.ensure_backup_done(db, backup_job_id)
+    progress(0.0)
+    # The backup job stays listed, so the queue still shows which zip came first.
+    keep = {backup_job_id} if backup_job_id else set()
+    return wipe.purge_everything(db, runtime.vector_store, runtime.settings, keep_job_ids=keep)
 
 
 def handle_run_eval(
@@ -193,5 +217,7 @@ HANDLERS: dict[str, Handler] = {
     "backup": handle_backup,
     "purge_trash": handle_purge_trash,
     "purge_document": handle_purge_document,
+    "delete_collection": handle_delete_collection,
+    "purge_all": handle_purge_all,
     "run_eval": handle_run_eval,
 }
