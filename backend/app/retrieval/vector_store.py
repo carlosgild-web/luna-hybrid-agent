@@ -42,6 +42,10 @@ class VectorStore(ABC):
     def count(self, collection: str) -> int: ...
 
     @abstractmethod
+    def delete_collection(self, name: str) -> None:
+        """Drop the collection and all its vectors; a missing one is not an error."""
+
+    @abstractmethod
     def ping(self) -> None:
         """Raises if the store is unusable (for /health)."""
 

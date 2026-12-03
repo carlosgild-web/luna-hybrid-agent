@@ -52,6 +52,10 @@ class FakeVectorStore(VectorStore):
     def count(self, collection: str) -> int:
         return len(self._collections.get(collection, {}))
 
+    def delete_collection(self, name: str) -> None:
+        self._collections.pop(name, None)
+        self._metadata.pop(name, None)
+
     def get_vectors(self, collection: str, where: dict) -> list[tuple[dict, list[float]]]:
         return [
             (metadata, embedding)
