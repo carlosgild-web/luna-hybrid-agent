@@ -1,7 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api, type DocumentFilters } from "@/api/client";
-import type { AuditFilters, CollectionCreate, CollectionReindex, InspectIn, Job, ProfileIn } from "@/api/types";
+import type {
+  AuditFilters,
+  CollectionCreate,
+  CollectionReindex,
+  InspectIn,
+  Job,
+  ProfileIn,
+  WipeIn,
+} from "@/api/types";
 
 export const keys = {
   health: ["health"] as const,
@@ -34,6 +42,9 @@ export function useHealth() {
   return useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 10_000 });
 }
 
+/** Jobs that delete across the whole app: when one ends, every query refetches. */
+const WIPE_JOBS = new Set(["delete_collection", "purge_all"]);
+
 /** Polls fast while work is queued, slowly otherwise. When a job finishes,
  * documents and collections are refetched so the library catches up. */
 export function useJobs() {
@@ -48,9 +59,13 @@ export function useJobs() {
   useEffect(() => {
     if (!query.data) return;
     const nowActive = new Set(query.data.filter(isActiveJob).map((j) => j.id));
-    const finished = [...activeIds.current].some((id) => !nowActive.has(id));
+    const finishedIds = [...activeIds.current].filter((id) => !nowActive.has(id));
+    const finished = finishedIds.length > 0;
     activeIds.current = nowActive;
-    if (finished) {
+    const wiped = query.data.some((j) => finishedIds.includes(j.id) && WIPE_JOBS.has(j.job_type));
+    if (wiped) {
+      client.invalidateQueries();
+    } else if (finished) {
       client.invalidateQueries({ queryKey: ["documents"] });
       client.invalidateQueries({ queryKey: ["collections"] });
     }
@@ -350,6 +365,33 @@ export function useAudit(filters: AuditFilters) {
 export function usePurgeDocument() {
   const invalidate = useInvalidate();
   return useMutation({ mutationFn: api.purgeDocument, onSuccess: () => invalidate("jobs", "audit") });
+}
+
+export function useCollectionDeletePreview(id: number | null) {
+  return useQuery({
+    queryKey: ["collections", "delete-preview", id],
+    queryFn: () => api.collectionDeletePreview(id as number),
+    enabled: id !== null,
+    staleTime: 0,
+  });
+}
+
+/** Permanent; the job's end refreshes everything (useJobs). */
+export function useDeleteCollection() {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: (args: { id: number; body: WipeIn }) => api.deleteCollection(args.id, args.body),
+    onSuccess: () => invalidate("jobs", "audit"),
+  });
+}
+
+export function usePurgePreview(enabled: boolean) {
+  return useQuery({ queryKey: ["purge-preview"], queryFn: api.purgePreview, enabled, staleTime: 0 });
+}
+
+export function usePurgeAll() {
+  const invalidate = useInvalidate();
+  return useMutation({ mutationFn: api.purgeAll, onSuccess: () => invalidate("jobs", "audit") });
 }
 
 export function useCreateBackup() {

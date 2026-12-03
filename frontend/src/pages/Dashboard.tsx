@@ -1,11 +1,12 @@
 import { type ReactNode, useRef, useState } from "react";
-import { Building2, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, Loader2, MessageSquare, RefreshCw, Sparkles, Upload, Wrench, XCircle } from "lucide-react";
+import { Building2, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, Loader2, MessageSquare, RefreshCw, Sparkles, Trash2, Upload, Wrench, XCircle } from "lucide-react";
 import { API_BASE } from "@/api/client";
 import { Link } from "react-router-dom";
 import { GlossaryNotice } from "@/components/GlossaryNotice";
 import { useTroubleshooter } from "@/components/TroubleshooterContext";
 import type { ComponentHealth } from "@/api/types";
 import { ErrorNote, JOB_LABEL, JobStatusBadge, PageHeader } from "@/components/common";
+import { ConfirmDangerDialog } from "@/components/ConfirmDangerDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -23,6 +24,8 @@ import {
   useLoadDemoBusinessDb,
   usePortalSessions,
   useProfiles,
+  usePurgeAll,
+  usePurgePreview,
   useSeedDemo,
   useSessions,
   useUploadBusinessDb,
@@ -185,8 +188,106 @@ export default function Dashboard() {
             )}
           </CardContent>
         </Card>
+
+        <DangerZone />
       </div>
     </>
+  );
+}
+
+/** Purge everything for a fresh start (decision 0048). */
+function DangerZone() {
+  const [open, setOpen] = useState(false);
+  const purge = usePurgeAll();
+  const preview = usePurgePreview(open);
+  const jobs = useJobs();
+  const running = jobs.data?.find((j) => j.job_type === "purge_all" && isActiveJob(j));
+  const p = preview.data;
+  const rows: [string, number | undefined][] = [
+    ["Documents", p?.documents],
+    ["Document versions", p?.versions],
+    ["Collections", p?.collections],
+    ["Chat sessions (admin chat and portal)", p?.chat_sessions],
+    ["Agent traces", p?.agent_traces],
+    ["Evaluation sets", p?.eval_sets],
+    ["Evaluation runs", p?.eval_runs],
+    ["Glossary terms", p?.glossary_terms],
+    ["Watched folders", p?.watched_folders],
+  ];
+  const businessDb =
+    p?.business_db === "none"
+      ? "There is no business database to remove."
+      : p && !p.business_db_managed
+        ? "The business database is set by BUSINESS_DB_PATH, so it is kept."
+        : p?.business_db === "own"
+          ? "Your own business database is deleted, with its .bak copies. Upload it again afterwards if you still need it."
+          : "The demo business database is deleted. Load it again from this dashboard afterwards.";
+  const warnings: ReactNode[] = [
+    <>
+      <strong>Every document, version and collection</strong> is deleted, with the search index and the original
+      files. The trash is emptied too.
+    </>,
+    "All chat history, agent traces, answer feedback, evaluation sets and runs, glossary terms and watched folders are deleted.",
+    businessDb,
+    "Kept: the audit log (with an entry for this purge), RAG profiles and settings, the password, backups and the downloaded models.",
+    "The only way back is restoring a backup, with the app stopped.",
+  ];
+  return (
+    <Card className="border-destructive/40">
+      <CardHeader>
+        <CardTitle className="text-destructive">Danger zone</CardTitle>
+        <CardDescription>Start fresh: delete all data and keep the settings.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="destructive" onClick={() => setOpen(true)} disabled={!!running || purge.isPending}>
+            <Trash2 /> Purge everything…
+          </Button>
+          {running && (
+            <span className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> Purging…
+            </span>
+          )}
+          {purge.data && !running && (
+            <span className="text-sm text-muted-foreground">
+              Queued{purge.data.backup_job_id ? " after a backup" : ""}. Follow it in the{" "}
+              <Link to="/queue" className="underline">
+                queue
+              </Link>
+              .
+            </span>
+          )}
+        </div>
+        <ErrorNote error={purge.error} />
+      </CardContent>
+      {open && (
+        <ConfirmDangerDialog
+          title="Purge everything and start fresh?"
+          warnings={warnings}
+          confirmLabel="Purge everything permanently"
+          busy={purge.isPending || preview.isLoading}
+          onClose={() => setOpen(false)}
+          onConfirm={({ backup }) =>
+            purge.mutate({ confirm: true, backup }, { onSettled: () => setOpen(false) })
+          }
+        >
+          <ErrorNote error={preview.error} />
+          <div className="space-y-1.5">
+            <p className="font-medium">{preview.isLoading ? "Counting…" : "What will be deleted:"}</p>
+            {p && (
+              <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-0.5 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+                {rows.map(([label, value]) => (
+                  <div key={label} className="contents">
+                    <dt>{label}</dt>
+                    <dd className="text-right tabular-nums">{value ?? 0}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </div>
+        </ConfirmDangerDialog>
+      )}
+    </Card>
   );
 }
 

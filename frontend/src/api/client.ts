@@ -5,6 +5,7 @@ import type {
   Channel,
   Collection,
   CollectionCreate,
+  CollectionDeletePreview,
   CollectionReindex,
   Document,
   ChunkDetail,
@@ -16,6 +17,9 @@ import type {
   InspectIn,
   InspectOut,
   Job,
+  PurgePreview,
+  WipeIn,
+  WipeQueued,
   DemoStatus,
   BusinessDb,
   EvalCase,
@@ -173,6 +177,14 @@ export const api = {
     request<Collection>(`/collections/${id}`, json("PATCH", { portal_visible: visible })),
   reindexCollection: (id: number, body: CollectionReindex = {}) =>
     request<JobQueued>(`/collections/${id}/reindex`, json("POST", body)),
+  collectionDeletePreview: (id: number) =>
+    request<CollectionDeletePreview>(`/collections/${id}/delete-preview`),
+  /** Permanent: the collection and every document on it. Cannot be undone. */
+  deleteCollection: (id: number, body: WipeIn) =>
+    request<WipeQueued>(`/collections/${id}`, json("DELETE", body)),
+  purgePreview: () => request<PurgePreview>("/purge/preview"),
+  /** Purge everything for a fresh start. Cannot be undone. */
+  purgeAll: (body: WipeIn) => request<WipeQueued>("/purge", json("POST", body)),
 
   jobs: () => request<Job[]>(`/jobs${query({ limit: 200 })}`),
   demo: () => request<DemoStatus>("/demo"),

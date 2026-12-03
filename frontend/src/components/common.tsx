@@ -64,4 +64,6 @@ export const JOB_LABEL: Record<string, string> = {
   run_eval: "Evaluation run",
   purge_trash: "Empty trash",
   purge_document: "Delete permanently",
+  delete_collection: "Delete collection",
+  purge_all: "Purge everything",
 };
