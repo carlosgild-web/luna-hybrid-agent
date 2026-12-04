@@ -137,6 +137,11 @@ class ChromaVectorStore(VectorStore):
     def count(self, collection: str) -> int:
         return self._call(lambda client: client.get_collection(collection).count())
 
+    def delete_collection(self, name: str) -> None:
+        existing = self._call(lambda client: [c.name for c in client.list_collections()])
+        if name in existing:
+            self._call(lambda client: client.delete_collection(name))
+
     def ping(self) -> None:
         with self._lock:
             self._client.heartbeat()

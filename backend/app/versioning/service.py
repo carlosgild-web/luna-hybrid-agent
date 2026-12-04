@@ -13,6 +13,7 @@ blue/green collection rebuilds on embedding/chunking changes.
 import datetime as dt
 import difflib
 import hashlib
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from app.ingest.parsers import SUPPORTED_EXTENSIONS, parse_file
 from app.ingest.parsers.base import ParsedDocument
 from app.llm.base import EmbeddingClient
 from app.retrieval.vector_store import VectorStore
+
+log = logging.getLogger(__name__)
 
 DEFAULT_COLLECTION_NAME = "default"
 DEFAULT_TRASH_DAYS = 30
@@ -183,6 +186,9 @@ def _new_generation(
     )
     db.add(collection)
     db.flush()
+    # No row owns this name yet, so anything Chroma still holds under it was left
+    # by a deleted collection whose cleanup failed (decision 0048): start empty.
+    vector_store.delete_collection(collection.chroma_collection)
     vector_store.get_or_create_collection(
         collection.chroma_collection, metadata=_vector_metadata(collection)
     )
@@ -844,10 +850,19 @@ def has_expired_trash(db: Session, *, older_than_days: int = DEFAULT_TRASH_DAYS)
     return db.execute(_expired_trash_query(older_than_days).limit(1)).first() is not None
 
 
-def _purge(db: Session, vector_store: VectorStore, document: Document, reason: str) -> None:
-    """Hard-deletes one trashed document with its chunks in every collection
-    generation, and audits it. The caller commits."""
+def _purge(
+    db: Session,
+    vector_store: VectorStore,
+    document: Document,
+    reason: str,
+    *,
+    drop_vectors: bool = True,
+) -> list[tuple[str, str]]:
+    """Hard-deletes one document with its chunks in every collection
+    generation, and audits it. The caller commits, then removes the original
+    files with `remove_files` (returned as (sha256, ext); decision 0048)."""
     versions = list(document.versions)
+    files = [(v.sha256, v.ext) for v in versions]
     unlinked = 0
     for version in versions:
         chunks = db.execute(select(Chunk).where(Chunk.version_id == version.id)).scalars().all()
@@ -858,6 +873,8 @@ def _purge(db: Session, vector_store: VectorStore, document: Document, reason: s
         for chunk in live:
             by_collection.setdefault(chunk.collection_id, []).append(chunk)
         for collection_id, collection_chunks in by_collection.items():
+            if not drop_vectors:  # the caller drops the whole Chroma collection
+                break
             collection = db.get(Collection, collection_id)
             vector_store.delete(
                 collection.chroma_collection, [_vector_id(c) for c in collection_chunks]
@@ -878,23 +895,54 @@ def _purge(db: Session, vector_store: VectorStore, document: Document, reason: s
     if unlinked:
         detail += f", {unlinked} answer source link(s) removed"
     record_audit(db, "purge", "document", document.id, detail)
+    return files
+
+
+def remove_files(settings: Settings | None, files: list[tuple[str, str]]) -> int:
+    """Deletes purged originals from the file store, after the commit. A hash is
+    unique to one version, so no other document shares the file. Returns how
+    many files were removed."""
+    if settings is None:
+        return 0
+    removed = 0
+    for sha256, ext in files:
+        path = file_store.files_path_for(settings.files_dir, sha256, ext)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # The purge is committed; a file still open (e.g. on Windows while it
+            # is downloaded) stays behind rather than failing the job.
+            log.warning("could not remove a purged original", extra={"file": path.name})
+            continue
+        removed += 1
+    return removed
 
 
 def purge_expired_trash(
-    db: Session, vector_store: VectorStore, *, older_than_days: int = DEFAULT_TRASH_DAYS
+    db: Session,
+    vector_store: VectorStore,
+    *,
+    older_than_days: int = DEFAULT_TRASH_DAYS,
+    settings: Settings | None = None,
 ) -> list[int]:
     """Hard-deletes documents trashed more than `older_than_days` ago.
     Returns the purged ids."""
     documents = db.execute(_expired_trash_query(older_than_days)).scalars().all()
     purged_ids = []
+    files: list[tuple[str, str]] = []
     for document in documents:
         purged_ids.append(document.id)
-        _purge(db, vector_store, document, f"in the trash over {older_than_days} days")
+        files += _purge(db, vector_store, document, f"in the trash over {older_than_days} days")
     db.commit()
+    remove_files(settings, files)
     return purged_ids
 
 
-def purge_document(db: Session, vector_store: VectorStore, document_id: int) -> str:
+def purge_document(
+    db: Session, vector_store: VectorStore, document_id: int, *, settings: Settings | None = None
+) -> str:
     """'Delete permanently' from the trash. Only trashed documents: a live one
     has to go through the trash first (invariant 3). Returns its filename."""
     document = get_document(db, document_id)
@@ -903,8 +951,9 @@ def purge_document(db: Session, vector_store: VectorStore, document_id: int) -> 
             f"{document.filename!r} is not in the trash; move it to the trash first"
         )
     filename = document.filename
-    _purge(db, vector_store, document, "deleted permanently")
+    files = _purge(db, vector_store, document, "deleted permanently")
     db.commit()
+    remove_files(settings, files)
     return filename
 
 

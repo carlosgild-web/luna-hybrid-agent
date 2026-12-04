@@ -7,16 +7,20 @@ from fastapi import APIRouter, Body, status
 from sqlalchemy import func, select
 
 from app.api.deps import DbDep, RuntimeDep
+from app.api.routes.purge import enqueue_wipe
 from app.api.schemas import (
+    CollectionDeletePreviewOut,
     CollectionIn,
     CollectionOut,
     CollectionPatch,
     CollectionReindexIn,
     JobQueued,
+    WipeIn,
+    WipeQueued,
 )
 from app.db.models import Collection, Document
 from app.jobs import queue
-from app.versioning import service
+from app.versioning import service, wipe
 
 router = APIRouter(tags=["collections"])
 
@@ -115,3 +119,23 @@ def reindex_collection(
         {"source_collection_id": collection.id, "target_collection_id": target.id},
     )
     return JobQueued(job_id=job.id, mode="blue_green", target_collection_id=target.id)
+
+
+@router.get(
+    "/collections/{collection_id}/delete-preview", response_model=CollectionDeletePreviewOut
+)
+def collection_delete_preview(db: DbDep, collection_id: int):
+    """What deleting the collection takes with it, for the warning dialog."""
+    return wipe.collection_delete_preview(db, collection_id)
+
+
+@router.delete(
+    "/collections/{collection_id}",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=WipeQueued,
+)
+def delete_collection(db: DbDep, collection_id: int, body: Annotated[WipeIn, Body()]):
+    """Deletes the collection permanently with all its documents (decision 0048):
+    an exception to the trash, so it needs `confirm: true`. A job does it."""
+    collection = service.get_collection(db, collection_id)
+    return enqueue_wipe(db, "delete_collection", {"collection_id": collection.id}, body)

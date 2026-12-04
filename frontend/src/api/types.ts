@@ -296,6 +296,46 @@ export interface JobQueued {
   target_collection_id: number | null;
 }
 
+/** Delete a collection / purge everything (decision 0048). */
+export interface WipeIn {
+  confirm: true;
+  backup: boolean;
+}
+
+export interface PurgeIn extends WipeIn {
+  /** Also reset the RAG profiles to the defaults in .env. */
+  reset_settings: boolean;
+}
+
+export interface WipeQueued {
+  job_id: number;
+  backup_job_id: number | null;
+}
+
+export interface CollectionDeletePreview {
+  id: number;
+  name: string;
+  generations: number;
+  documents: { id: number; filename: string; versions: number; trashed: boolean }[];
+  watched_folders: string[];
+  chat_sessions: number;
+}
+
+export interface PurgePreview {
+  documents: number;
+  versions: number;
+  collections: number;
+  chat_sessions: number;
+  agent_traces: number;
+  eval_sets: number;
+  eval_runs: number;
+  glossary_terms: number;
+  watched_folders: number;
+  rag_profiles: number;
+  business_db: "none" | "demo" | "own";
+  business_db_managed: boolean;
+}
+
 export type JobStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
 /** GET /backups: one backup zip (decision 0015). */

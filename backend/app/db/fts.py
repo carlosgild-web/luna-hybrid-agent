@@ -40,6 +40,11 @@ def remove_chunk(db: Session, chunk_id: int, chunk_text: str) -> None:
     )
 
 
+def clear(db: Session) -> None:
+    """Empties the whole index (purge everything); FTS5's 'delete-all' command."""
+    db.execute(text("INSERT INTO chunks_fts (chunks_fts) VALUES ('delete-all')"))
+
+
 def search(db: Session, query: str, top_k: int) -> list[int]:
     """Returns chunk ids ranked by FTS5 relevance, best first."""
     match_query = build_match_query(query)

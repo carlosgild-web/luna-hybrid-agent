@@ -86,12 +86,14 @@ def test_delete_permanently_only_from_the_trash(client, runtime):
     live = client.post(f"/api/documents/{document_id}/purge")
     assert live.status_code == 409, "a live document goes through the trash first"
 
+    [original] = list(runtime.settings.files_dir.iterdir())
     client.delete(f"/api/documents/{document_id}")
     queued = client.post(f"/api/documents/{document_id}/purge")
     assert queued.status_code == 202
     client.drain()
 
     assert client.get(f"/api/documents/{document_id}/versions").status_code == 404
+    assert not original.exists(), "the original file goes too (decision 0048)"
     collections = client.get("/api/collections").json()
     assert all(c["document_count"] == 0 for c in collections)
     assert runtime.vector_store.count(collections[0]["chroma_collection"]) == 0

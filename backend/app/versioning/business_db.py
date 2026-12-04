@@ -128,6 +128,26 @@ def install_own(
     return get_status(settings)
 
 
+def remove_all(settings: Settings, *, keep_in: Path | None = None) -> list[str]:
+    """Purge everything (decision 0048): takes away the managed business database,
+    the name it was uploaded under and its `.bak` copies. With `keep_in` they are
+    moved there (backup zips don't hold them), otherwise deleted. Returns the file
+    names. The caller audits; an operator's file (BUSINESS_DB_PATH) is never touched."""
+    _require_managed(settings)
+    path = settings.business_db_file
+    removed = []
+    for candidate in [path, _source_file(path), *_backups(path)]:
+        if not candidate.is_file():
+            continue
+        if keep_in is not None:
+            keep_in.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(candidate), keep_in / candidate.name)
+        else:
+            candidate.unlink()
+        removed.append(candidate.name)
+    return removed
+
+
 # ---------------------------------------------------------------------- helpers
 
 

@@ -23,6 +23,7 @@ from app.jobs import queue
 from app.jobs.handlers import HANDLERS
 from app.jobs.queue import JobCancelled
 from app.versioning.service import NoTextError
+from app.versioning.wipe import WipePreconditionError
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +109,9 @@ class JobWorker:
             logger.info("job cancelled", extra=log_extra)
         except Exception as exc:
             db.rollback()
-            # Retrying cannot give an empty file text, so fail it at once.
-            permanent = isinstance(exc, NoTextError)
+            # Retrying cannot give an empty file text, or undo a failed backup
+            # a wipe waited for, so fail those at once.
+            permanent = isinstance(exc, NoTextError | WipePreconditionError)
             queue.fail(
                 db,
                 job,

@@ -1,6 +1,7 @@
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, RotateCcw, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Loader2, RotateCcw, Search, Send, Square } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { postEventStream } from "@/api/sse";
 import type { InspectChunk, InspectIn, InspectOut, RetrievalMode } from "@/api/types";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
@@ -53,8 +54,9 @@ export default function Inspector() {
   const [profile, setProfile] = useState(searchParams.get("profile") || "default");
   const [overrides, setOverrides] = useState<Overrides>(CHAT_DEFAULTS);
 
+  // Like the chat: every shelf when there are several, not the first by name.
   useEffect(() => {
-    if (scope === "" && shelves.length > 0) setScope(String(shelves[0].id));
+    if (scope === "" && shelves.length > 0) setScope(shelves.length > 1 ? "all" : String(shelves[0].id));
   }, [scope, shelves]);
 
   const body: InspectIn | null = useMemo(() => {
@@ -261,6 +263,10 @@ export default function Inspector() {
               )}
               {data && data.chunks.length > 0 && <Results data={data} moved={moved} />}
               {data?.prompt && <PromptView prompt={data.prompt} />}
+              {data?.prompt && body && (
+                // A new prompt (question, shelf, profile or sliders) clears the last answer.
+                <SendToModel key={data.prompt} body={body} profile={`${data.profile_name} v${data.profile_version}`} />
+              )}
             </>
           )}
         </div>
@@ -560,6 +566,112 @@ function PromptView({ prompt }: { prompt: string }) {
           <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs leading-relaxed">{prompt}</pre>
         </CardContent>
       )}
+    </Card>
+  );
+}
+
+type AnswerEvent =
+  | { event: "start"; data: { model: string; temperature: number } }
+  | { event: "token"; data: { text: string } }
+  | { event: "done"; data: { ms: number; not_found: boolean; citation_status: string } }
+  | { event: "error"; data: { detail: string } };
+
+const CITATION_NOTE: Record<string, string> = {
+  ok: "Citations look right.",
+  not_applicable: "No citations needed (not found).",
+  missing: "No citations: the chat would flag this answer.",
+  invalid: "It cites a source number that isn't in the prompt.",
+};
+
+/** "Send to the model": answers the prompt above once, with the profile's chat
+ * model, only when clicked, so the sliders stay instant. Nothing is saved. */
+function SendToModel({ body, profile }: { body: InspectIn; profile: string }) {
+  const [text, setText] = useState("");
+  const [model, setModel] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "running" | "done" | "stopped" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ ms: number; citation_status: string } | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const abort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => {
+    if (state !== "running") return;
+    const started = Date.now();
+    const timer = window.setInterval(() => setElapsed(Math.round((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [state]);
+
+  const send = async () => {
+    abort.current = new AbortController();
+    setText("");
+    setError(null);
+    setDone(null);
+    setElapsed(0);
+    setState("running");
+    try {
+      for await (const e of postEventStream<AnswerEvent>("/retrieve/inspect/answer", body, abort.current.signal)) {
+        if (e.event === "start") setModel(e.data.model);
+        else if (e.event === "token") setText((t) => t + e.data.text);
+        else if (e.event === "done") {
+          setDone(e.data);
+          setState("done");
+        } else if (e.event === "error") {
+          setError(e.data.detail);
+          setState("error");
+        }
+      }
+    } catch (err) {
+      if (abort.current?.signal.aborted) setState("stopped");
+      else {
+        setError(err instanceof Error ? err.message : String(err));
+        setState("error");
+      }
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between space-y-0 py-3">
+        <CardTitle className="text-sm">
+          Answer
+          <span className="ml-1.5 font-normal text-muted-foreground">
+            · {model ? `${model}, ` : ""}profile {profile}
+          </span>
+        </CardTitle>
+        {state === "running" ? (
+          <Button variant="outline" size="sm" onClick={() => abort.current?.abort()}>
+            <Square className="size-3.5" /> Stop
+          </Button>
+        ) : (
+          <Button size="sm" onClick={send}>
+            <Send className="size-3.5" /> {state === "idle" ? "Send to the model" : "Send again"}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        {state === "idle" && (
+          <p className="text-muted-foreground">
+            The inspector doesn't call the model by itself. Send the prompt above to see what the chat would answer.
+            Nothing is saved.
+          </p>
+        )}
+        {state === "running" && !text && (
+          <p className="flex items-center gap-2 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" /> Waiting for the model… {elapsed} s
+            {elapsed >= 30 && " (a slow machine can take minutes)"}
+          </p>
+        )}
+        {text && <p className="whitespace-pre-wrap leading-relaxed">{text}</p>}
+        {state === "running" && text && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+        {state === "stopped" && <p className="text-xs text-muted-foreground">Stopped.</p>}
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        {done && (
+          <p className="text-xs text-muted-foreground">
+            {(done.ms / 1000).toFixed(1)} s · {CITATION_NOTE[done.citation_status] ?? done.citation_status}
+          </p>
+        )}
+      </CardContent>
     </Card>
   );
 }

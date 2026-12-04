@@ -1,8 +1,9 @@
-import { AlertTriangle, ExternalLink, HelpCircle, Plus, RefreshCw, Shuffle, XCircle } from "lucide-react";
+import { AlertTriangle, ExternalLink, HelpCircle, Plus, RefreshCw, Shuffle, Trash2, XCircle } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Collection, CollectionReindex, Model } from "@/api/types";
 import { ErrorNote, PageHeader } from "@/components/common";
+import { ConfirmDangerDialog } from "@/components/ConfirmDangerDialog";
 import { GlossaryCard } from "@/components/GlossaryCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,8 +12,10 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { InfoTip } from "@/components/ui/tooltip";
 import {
+  useCollectionDeletePreview,
   useCollections,
   useCreateCollection,
+  useDeleteCollection,
   useModels,
   useReindexCollection,
   useSetPortalVisible,
@@ -34,8 +37,10 @@ export default function Collections() {
   const [showInactive, setShowInactive] = useState(false);
   const [creating, setCreating] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [deleting, setDeleting] = useState<Collection | null>(null);
   const collections = useCollections(showInactive);
   const reindex = useReindexCollection();
+  const remove = useDeleteCollection();
   const system = useSystemStatus();
   const processBlocked = system.processBlocked;
 
@@ -73,7 +78,13 @@ export default function Collections() {
           Show old copies kept after a rebuild
         </label>
 
-        <ErrorNote error={collections.error ?? reindex.error} />
+        <ErrorNote error={collections.error ?? reindex.error ?? remove.error} />
+        {remove.data && (
+          <p className="text-sm text-muted-foreground">
+            {remove.data.backup_job_id ? "Backing up, then deleting the collection." : "Deleting the collection."}{" "}
+            Follow it in the <Link to="/queue" className="underline">queue</Link>.
+          </p>
+        )}
         {reindex.data && (
           <p className="text-sm text-muted-foreground">
             {reindex.data.mode === "blue_green"
@@ -90,6 +101,7 @@ export default function Collections() {
               collection={c}
               onReindex={(body) => reindex.mutate({ id: c.id, body })}
               ask={setPending}
+              onDelete={() => setDeleting(c)}
               blocked={processBlocked}
             />
           ))}
@@ -97,7 +109,80 @@ export default function Collections() {
         <GlossaryCard />
       </div>
       {pending && <ConfirmDialog pending={pending} onClose={() => setPending(null)} />}
+      {deleting && (
+        <DeleteCollectionDialog
+          collection={deleting}
+          busy={remove.isPending}
+          onClose={() => setDeleting(null)}
+          onConfirm={(backup) =>
+            remove.mutate({ id: deleting.id, body: { confirm: true, backup } }, { onSettled: () => setDeleting(null) })
+          }
+        />
+      )}
     </>
+  );
+}
+
+/** Lists every document that goes with the shelf, trashed ones too (decision 0048). */
+function DeleteCollectionDialog({
+  collection: c,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  collection: Collection;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (backup: boolean) => void;
+}) {
+  const preview = useCollectionDeletePreview(c.id);
+  const p = preview.data;
+  const n = p?.documents.length ?? c.document_count;
+  const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  const warnings: ReactNode[] = [
+    <>
+      The shelf <strong>{c.name}</strong> and <strong>{plural(n, "document")}</strong> on it are deleted for good,
+      with every version, their search index and the original files.
+    </>,
+    "Documents in the trash that belong to this shelf are deleted too; the trash cannot bring any of them back.",
+    "Chats keep their messages, but answers lose their citations to these documents, and chats that searched this shelf will ask for another one.",
+  ];
+  if (p && p.generations > 1) warnings.push(`The ${plural(p.generations - 1, "older copy")} kept after a rebuild ${p.generations === 2 ? "is" : "are"} deleted too.`);
+  if (p && p.watched_folders.length > 0)
+    warnings.push(`Watched folders feeding this shelf stop and are removed: ${p.watched_folders.join(", ")}.`);
+  if (c.name === "default")
+    warnings.push("This is the default shelf: the next upload without a shelf creates a new, empty one.");
+  warnings.push("The only way back is restoring a backup, with the app stopped.");
+  return (
+    <ConfirmDangerDialog
+      title={`Delete the collection "${c.name}"?`}
+      warnings={warnings}
+      confirmLabel={`Delete "${c.name}" permanently`}
+      busy={busy || preview.isLoading}
+      onClose={onClose}
+      onConfirm={({ backup }) => onConfirm(backup)}
+    >
+      <ErrorNote error={preview.error} />
+      <div className="space-y-1.5">
+        <p className="font-medium">
+          {preview.isLoading ? "Loading the documents…" : `${plural(n, "document")} will be deleted:`}
+        </p>
+        {p && p.documents.length > 0 && (
+          <ul className="max-h-56 space-y-0.5 overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 text-xs">
+            {p.documents.map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-3">
+                <span className="truncate">{d.filename}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {plural(d.versions, "version")}
+                  {d.trashed && " · in the trash"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {p && p.documents.length === 0 && <p className="text-muted-foreground">The shelf is empty.</p>}
+      </div>
+    </ConfirmDangerDialog>
   );
 }
 
@@ -165,11 +250,13 @@ function CollectionCard({
   collection: c,
   onReindex,
   ask,
+  onDelete,
   blocked,
 }: {
   collection: Collection;
   onReindex: (body?: CollectionReindex) => void;
   ask: (pending: Pending) => void;
+  onDelete: () => void;
   blocked: string | null;
 }) {
   const [editing, setEditing] = useState(false);
@@ -214,6 +301,15 @@ function CollectionCard({
               onClick={() => setEditing((v) => !v)}
             >
               <Shuffle /> Change
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              title="Delete this shelf and every document on it, permanently"
+              onClick={onDelete}
+            >
+              <Trash2 /> Delete
             </Button>
           </div>
         )}
